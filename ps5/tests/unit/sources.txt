@@ -1,0 +1,10 @@
+# RecompLauncher core: everything in src/rl that needs no network, OpenGL or console.
+src/rl/json.cpp
+src/rl/catalog.cpp
+src/rl/files.cpp
+src/rl/sha256.cpp
+src/rl/zip.cpp
+src/rl/install.cpp
+src/rl/art.cpp
+src/rl/http.cpp
+src/rl/stb_image_impl.c

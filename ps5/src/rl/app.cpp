@@ -1,0 +1,981 @@
+// RecompLauncher for PS5 - The screens: the catalog, a game's page, Easy Setup.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "rl/app.hpp"
+
+#include "rl/files.hpp"
+#include "ui/glyphs.hpp"
+#include "ui/widgets.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace rl
+{
+
+using hui::Action;
+using hui::Direction;
+using hui::InputFrame;
+using hui::gfx::Align;
+using hui::gfx::Color;
+using hui::gfx::Rect;
+namespace ui = hui::ui;
+
+namespace
+{
+
+// recomplauncher.com's teal.
+constexpr std::uint32_t kTeal = 0x34f2e8;
+constexpr int kCoverWidth = 240;
+constexpr int kCoverHeight = 360;
+constexpr int kHeroWidth = 1920;
+constexpr int kHeroHeight = 620;
+// Textures kept before the least recently drawn are let go: a cover is
+// 240 x 360 x 4 bytes, so this is about 40 MB at most.
+constexpr std::size_t kMaxPictures = 110;
+// Decoded pictures turned into textures per frame: uploads cost frame time.
+constexpr int kUploadsPerFrame = 4;
+
+ui::Theme make_theme()
+{
+    ui::Theme theme = ui::themes()[0];
+    for (const ui::Theme &candidate : ui::themes())
+    {
+        if (std::string_view(candidate.id) == "acrylic")
+            theme = candidate;
+    }
+    theme.backdrop.mode = hui::gfx::BackdropMode::aurora;
+    theme.backdrop.colors[0] = Color::rgb(0x061417);
+    theme.backdrop.colors[1] = Color::rgb(0x0b1f2a);
+    theme.backdrop.colors[2] = Color::rgb(0x0f6f78);
+    theme.backdrop.colors[3] = Color::rgb(0x2a3f9e);
+    theme.page = Color::rgb(0x0a171c);
+    theme.primary = Color::rgb(kTeal);
+    theme.on_primary = Color::rgb(0x03282a);
+    theme.accent = Color::rgb(kTeal);
+    return theme;
+}
+
+std::string megabytes(std::int64_t bytes)
+{
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    return text;
+}
+
+const char *stage_text(Progress::Stage stage)
+{
+    switch (stage)
+    {
+    case Progress::Stage::release:
+        return "Finding the release";
+    case Progress::Stage::download:
+        return "Downloading";
+    case Progress::Stage::verify:
+        return "Checking the download";
+    case Progress::Stage::unpack:
+        return "Unpacking";
+    case Progress::Stage::art:
+        return "Making the title art";
+    case Progress::Stage::finish:
+        return "Finishing";
+    }
+    return "";
+}
+
+// A colour for a game without a cover yet, the same for it every time.
+Color placeholder_color(std::string_view id)
+{
+    std::uint32_t hash = 2166136261u;
+    for (const char c : id)
+        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+    static const std::uint32_t colors[] = {0x12343c, 0x1d2b4f, 0x2b1d4f, 0x3c2412, 0x123c26, 0x3c1230};
+    return Color::rgb(colors[hash % 6]);
+}
+
+// The drives a game file can come from, as the console mounts them.
+std::vector<std::string> drive_roots()
+{
+    std::vector<std::string> out;
+    for (const char *drive : {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/usb4", "/mnt/usb5",
+                              "/mnt/usb6", "/mnt/usb7", "/mnt/ext0", "/mnt/ext1"})
+    {
+        if (files::is_dir(drive))
+            out.emplace_back(drive);
+    }
+    out.emplace_back("/data");
+    return out;
+}
+
+ui::ListItem row(std::string title)
+{
+    ui::ListItem item;
+    item.title = std::move(title);
+    return item;
+}
+
+} // namespace
+
+App::App(const ui::Fonts &fonts, Service &service, Textures textures, std::string version)
+    : fonts_(fonts), service_(service), textures_(std::move(textures)), version_(std::move(version)),
+      theme_(make_theme())
+{
+    tabs_.style.theme = theme_;
+    tabs_.style.kind = ui::TabKind::pill;
+    tabs_.set_bounds({80, 136, 1100, 60});
+
+    grid_.style.theme = theme_;
+    grid_.style.columns = 7;
+    grid_.style.gap_x = 26.0f;
+    grid_.style.gap_y = 30.0f;
+    grid_.style.card.art_aspect = 2.0f / 3.0f;
+    grid_.style.card.focus_scale = 1.07f;
+    grid_.style.card.glow = true;
+    grid_.set_bounds({70, 220, 1780, 770});
+    grid_.content = [this](ui::Canvas &canvas, const Rect &cell, const ui::CardItem &, int index, float focus)
+    { draw_cell(canvas, cell, index, focus); };
+
+    action_list_.style.theme = theme_;
+    action_list_.style.cards = true;
+    action_list_.style.row_height = 72.0f;
+    action_list_.set_bounds({1240, 560, 600, 420});
+
+    files_list_.style.theme = theme_;
+    files_list_.style.panel = true;
+    files_list_.style.row_height = 64.0f;
+    files_list_.set_bounds({360, 220, 1200, 700});
+
+    menu_list_.style.theme = theme_;
+    menu_list_.style.panel = true;
+    menu_list_.set_bounds({660, 380, 600, 260});
+
+    keyboard_.style.theme = theme_;
+    keyboard_.set_bounds({360, 600, 1200, 400});
+    keyboard_.on_text = [this](std::string_view text)
+    {
+        query_ += std::string(text);
+        rebuild_view();
+    };
+    keyboard_.on_backspace = [this]
+    {
+        if (query_.empty())
+            return;
+        // Back over one whole UTF-8 character.
+        std::size_t cut = query_.size() - 1;
+        while (cut > 0 && (static_cast<unsigned char>(query_[cut]) & 0xC0) == 0x80)
+            --cut;
+        query_.erase(cut);
+        rebuild_view();
+    };
+
+    dialog_.style.theme = theme_;
+    dialog_.set_bounds({0, 0, 1920, 1080});
+    toasts_.style.theme = theme_;
+    toasts_.set_bounds({0, 0, 1920, 1080});
+
+    service_.refresh_catalog(false);
+    service_.rescan();
+    rebuild_view();
+}
+
+App::~App()
+{
+    for (auto &entry : pictures_)
+    {
+        if (entry.second.texture != 0 && textures_.destroy)
+            textures_.destroy(entry.second.texture);
+    }
+}
+
+Color App::accent() const
+{
+    return Color::rgb(kTeal);
+}
+
+bool App::open_by_id(const std::string &id)
+{
+    const Game *game = catalog_ != nullptr ? catalog_->find(id) : nullptr;
+    if (game == nullptr)
+        return false;
+    open_game(*game);
+    return true;
+}
+
+bool App::install_by_id(const std::string &id)
+{
+    if (!open_by_id(id))
+        return false;
+    run_action(GameAction::install);
+    return true;
+}
+
+// ---- data ----
+
+void App::sync_service()
+{
+    catalog_state_ = service_.catalog();
+    if (catalog_state_.revision != catalog_revision_)
+    {
+        const bool first = catalog_ == nullptr && catalog_state_.catalog != nullptr;
+        catalog_revision_ = catalog_state_.revision;
+        if (catalog_state_.catalog != nullptr)
+            catalog_ = catalog_state_.catalog;
+        // The game page holds a pointer into the old list: find it again.
+        if (catalog_ != nullptr && !open_game_id_.empty())
+            open_game_ = catalog_->find(open_game_id_);
+        rebuild_view();
+        if (first)
+            grid_.enter();
+        if (!catalog_state_.error.empty() && !catalog_state_.loading)
+            toasts_.push(ui::StatusKind::warning, catalog_state_.offline ? "Offline" : "Catalog",
+                         catalog_state_.error);
+    }
+    const std::uint64_t revision = service_.installed_revision();
+    if (revision != installed_revision_)
+    {
+        installed_revision_ = revision;
+        installed_ = service_.installed();
+        roots_ = service_.import_roots();
+        if (root_choice_ >= roots_.size())
+            root_choice_ = 0;
+        if (tab_ == Tab::installed)
+            rebuild_view();
+        if (overlay_ == Overlay::game)
+            rebuild_actions();
+    }
+    const bool was_running = job_.running;
+    job_ = service_.job();
+    // A job that just started shows Stop in place of the actions it blocks.
+    if (job_.running != was_running && overlay_ == Overlay::game)
+        rebuild_actions();
+    if (job_.serial != job_serial_)
+    {
+        job_serial_ = job_.serial;
+        const char *title = job_.ok ? "Done" : "Didn't finish";
+        toasts_.push(job_.ok ? ui::StatusKind::success : ui::StatusKind::danger, title, job_.message, 7.0f);
+        feedback_.play(job_.ok ? hui::audio::Cue::complete : hui::audio::Cue::error);
+        if (overlay_ == Overlay::game)
+            rebuild_actions();
+    }
+}
+
+void App::rebuild_view()
+{
+    view_.clear();
+    if (catalog_ == nullptr)
+    {
+        grid_.set_count(0);
+        tabs_.set_tabs({{"All recomps"}, {"Installed"}, {"Search"}});
+        return;
+    }
+    const std::vector<Game> &games = catalog_->games;
+    for (int i = 0; i < static_cast<int>(games.size()); ++i)
+    {
+        const Game &game = games[static_cast<std::size_t>(i)];
+        if (tab_ == Tab::installed && find_installed(installed_, game.id) == nullptr)
+            continue;
+        if (tab_ == Tab::search)
+        {
+            const bool match = contains_folded(game.name, query_) || contains_folded(game.game, query_) ||
+                               contains_folded(catalog_->origin_name(game.origin), query_);
+            if (!match)
+                continue;
+        }
+        view_.push_back(i);
+    }
+    int installed_count = 0;
+    for (const Game &game : games)
+        installed_count += find_installed(installed_, game.id) != nullptr ? 1 : 0;
+    const std::string search = query_.empty() ? std::string("Search") : "\xE2\x80\x9C" + query_ + "\xE2\x80\x9D";
+    tabs_.set_tabs({{"All recomps", static_cast<int>(games.size())}, {"Installed", installed_count}, {search}});
+    tabs_.set_active(static_cast<int>(tab_), true);
+    grid_.set_count(static_cast<int>(view_.size()));
+}
+
+const Game *App::game_at(int index) const
+{
+    if (catalog_ == nullptr || index < 0 || index >= static_cast<int>(view_.size()))
+        return nullptr;
+    return &catalog_->games[static_cast<std::size_t>(view_[static_cast<std::size_t>(index)])];
+}
+
+const Installed *App::installed_copy(const std::string &id) const
+{
+    return find_installed(installed_, id);
+}
+
+std::string App::root_label(const std::string &root) const
+{
+    if (root == "/data/playden-import")
+        return "Console storage";
+    if (root.compare(0, 8, "/mnt/usb") == 0)
+        return "USB drive " + root.substr(8, 1);
+    if (root.compare(0, 8, "/mnt/ext") == 0)
+        return "Extended storage " + root.substr(8, 1);
+    return root;
+}
+
+// ---- pictures ----
+
+const App::Picture *App::picture(const std::string &url, int width, int height)
+{
+    if (url.empty())
+        return nullptr;
+    Picture &entry = pictures_[url];
+    entry.used = frame_;
+    if (!entry.asked)
+    {
+        entry.asked = true;
+        service_.want_picture(url, width, height);
+    }
+    if (entry.texture == 0)
+        return nullptr;
+    return &entry;
+}
+
+void App::receive_pictures()
+{
+    std::string url;
+    art::Image image;
+    for (int i = 0; i < kUploadsPerFrame && service_.take_picture(&url, &image); ++i)
+    {
+        auto found = pictures_.find(url);
+        if (found == pictures_.end())
+            continue;
+        if (image.empty() || !textures_.create)
+        {
+            found->second.failed = true;
+            continue;
+        }
+        if (found->second.texture != 0 && textures_.destroy)
+            textures_.destroy(found->second.texture);
+        found->second.texture = textures_.create(image.width, image.height, image.rgba.data());
+        found->second.width = image.width;
+        found->second.height = image.height;
+    }
+    if (pictures_.size() <= kMaxPictures)
+        return;
+    // Let go of the pictures drawn longest ago; they are asked for again
+    // (from the disk cache) when they come back into view.
+    std::vector<std::pair<std::uint64_t, std::string>> by_age;
+    for (const auto &entry : pictures_)
+        by_age.emplace_back(entry.second.used, entry.first);
+    std::sort(by_age.begin(), by_age.end());
+    const std::size_t extra = pictures_.size() - kMaxPictures;
+    for (std::size_t i = 0; i < extra; ++i)
+    {
+        auto found = pictures_.find(by_age[i].second);
+        if (found->second.used == frame_)
+            break;
+        if (found->second.texture != 0 && textures_.destroy)
+            textures_.destroy(found->second.texture);
+        pictures_.erase(found);
+    }
+}
+
+// ---- input ----
+
+void App::update(const InputFrame &input, float dt)
+{
+    feedback_.clear();
+    time_ += dt;
+    ++frame_;
+    sync_service();
+    receive_pictures();
+
+    switch (overlay_)
+    {
+    case Overlay::none:
+        update_home(input);
+        break;
+    case Overlay::game:
+        update_game(input);
+        break;
+    case Overlay::search:
+        update_search(input);
+        break;
+    case Overlay::files:
+        update_files(input);
+        break;
+    case Overlay::confirm_remove:
+        update_confirm(input);
+        break;
+    case Overlay::menu:
+        update_menu(input);
+        break;
+    }
+    tabs_.update(dt);
+    grid_.update(dt);
+    action_list_.update(dt);
+    files_list_.update(dt);
+    menu_list_.update(dt);
+    keyboard_.update(dt);
+    dialog_.update(dt);
+    toasts_.update(dt, feedback_);
+}
+
+void App::update_home(const InputFrame &input)
+{
+    if (input.is_pressed(Action::page_prev) || input.is_pressed(Action::page_next))
+    {
+        const int direction = input.is_pressed(Action::page_next) ? 1 : -1;
+        if (tabs_.step(direction, input, feedback_) == ui::Event::changed)
+        {
+            tab_ = static_cast<Tab>(tabs_.active());
+            rebuild_view();
+            grid_.set_focus(0, true);
+            grid_.enter();
+        }
+        return;
+    }
+    if (input.is_pressed(Action::north))
+    {
+        overlay_ = Overlay::search;
+        tab_ = Tab::search;
+        rebuild_view();
+        keyboard_.enter();
+        feedback_.play(hui::audio::Cue::modal_open);
+        return;
+    }
+    if (input.is_pressed(Action::west))
+    {
+        service_.refresh_catalog(true);
+        service_.rescan();
+        toasts_.push(ui::StatusKind::info, "Refreshing", "Reading the list from recomplauncher.com.", 3.0f);
+        return;
+    }
+    if (input.is_pressed(Action::menu))
+    {
+        overlay_ = Overlay::menu;
+        menu_list_.set_items({row("Refresh the list"), row("Look for drives again"), row("Close RecompLauncher")});
+        menu_list_.set_focus(0, true);
+        menu_list_.enter();
+        feedback_.play(hui::audio::Cue::modal_open);
+        return;
+    }
+    if (grid_.handle(input, feedback_) != ui::Event::activated)
+        return;
+    const Game *game = game_at(grid_.focus());
+    if (game != nullptr)
+        open_game(*game);
+}
+
+void App::open_game(const Game &game)
+{
+    open_game_ = &game;
+    open_game_id_ = game.id;
+    overlay_ = Overlay::game;
+    rebuild_actions();
+    action_list_.set_focus(0, true);
+    action_list_.enter();
+    feedback_.play(hui::audio::Cue::modal_open);
+}
+
+void App::rebuild_actions()
+{
+    actions_.clear();
+    if (open_game_ == nullptr)
+        return;
+    const Installed *copy = installed_copy(open_game_->id);
+    std::vector<ui::ListItem> items;
+    const auto add = [&](GameAction action, ui::ListItem item)
+    {
+        actions_.push_back(action);
+        item.tag = static_cast<int>(action);
+        items.push_back(std::move(item));
+    };
+    const bool busy = job_.running;
+    const bool this_one = busy && job_.game_id == open_game_->id;
+    if (this_one)
+    {
+        add(GameAction::cancel, row("Stop"));
+        action_list_.set_items(std::move(items));
+        return;
+    }
+    if (copy == nullptr)
+    {
+        ui::ListItem install = row("Install for Playden");
+        install.value = open_game_->size;
+        install.disabled = busy;
+        add(GameAction::install, install);
+    }
+    else if (!copy->in_playden)
+    {
+        const bool newer = !open_game_->version.empty() && copy->version != open_game_->version;
+        ui::ListItem install = row(newer ? "Update to " + open_game_->version : "Reinstall");
+        install.value = copy->version.empty() ? std::string() : "v" + copy->version;
+        install.badge = newer ? "NEW" : "";
+        install.disabled = busy;
+        add(GameAction::install, install);
+    }
+    if (copy == nullptr && roots_.size() > 1)
+    {
+        ui::ListItem where = row("Install to");
+        where.value = root_label(roots_[root_choice_]);
+        where.chevron = true;
+        add(GameAction::where, where);
+    }
+    if (copy != nullptr && open_game_->files_how == "folder")
+    {
+        ui::ListItem file = row("Add your game file");
+        file.value = copy->game_files.empty() ? "Needed" : std::to_string(copy->game_files.size()) + " added";
+        file.chevron = true;
+        file.disabled = busy;
+        add(GameAction::game_file, file);
+    }
+    if (copy != nullptr && !copy->in_playden)
+    {
+        ui::ListItem remove = row("Remove");
+        remove.disabled = busy;
+        add(GameAction::remove, remove);
+    }
+    action_list_.set_items(std::move(items));
+}
+
+void App::run_action(GameAction action)
+{
+    if (open_game_ == nullptr)
+        return;
+    const Installed *copy = installed_copy(open_game_->id);
+    switch (action)
+    {
+    case GameAction::install:
+    {
+        const std::string root =
+            copy != nullptr ? files::parent(copy->folder) : (roots_.empty() ? "/data/playden-import" : roots_[root_choice_]);
+        if (!service_.install(*open_game_, root))
+            toasts_.push(ui::StatusKind::warning, "Busy", "Another install is running. It goes on after.");
+        break;
+    }
+    case GameAction::where:
+        if (!roots_.empty())
+            root_choice_ = (root_choice_ + 1) % roots_.size();
+        break;
+    case GameAction::game_file:
+    {
+        const std::vector<std::string> drives = drive_roots();
+        open_files(drives.size() > 1 ? std::string() : drives.front());
+        return;
+    }
+    case GameAction::remove:
+    {
+        overlay_ = Overlay::confirm_remove;
+        ui::DialogContent content;
+        content.icon = ui::StatusKind::warning;
+        content.title = "Remove " + open_game_->name + "?";
+        content.body = "Its folder is deleted from " + (copy != nullptr ? copy->folder : std::string()) +
+                       ", with the game files you added. Saves Playden keeps for it are not touched.";
+        ui::DialogButton remove_button{"Remove", ui::ButtonKind::primary, true};
+        content.buttons = {{"Keep it"}, remove_button};
+        dialog_.open(content, feedback_);
+        return;
+    }
+    case GameAction::cancel:
+        service_.cancel_job();
+        break;
+    }
+    rebuild_actions();
+}
+
+void App::update_game(const InputFrame &input)
+{
+    const ui::Event event = action_list_.handle(input, feedback_);
+    if (event == ui::Event::cancelled)
+    {
+        overlay_ = Overlay::none;
+        open_game_ = nullptr;
+        open_game_id_.clear();
+        return;
+    }
+    if (event != ui::Event::activated)
+        return;
+    const int focus = action_list_.focus();
+    if (focus < 0 || focus >= static_cast<int>(actions_.size()))
+        return;
+    run_action(actions_[static_cast<std::size_t>(focus)]);
+}
+
+void App::update_search(const InputFrame &input)
+{
+    const ui::Event event = keyboard_.handle(input, feedback_);
+    if (event == ui::Event::activated || event == ui::Event::cancelled || input.is_pressed(Action::north))
+    {
+        overlay_ = Overlay::none;
+        if (query_.empty())
+            tab_ = Tab::all;
+        rebuild_view();
+        grid_.set_focus(0, true);
+        feedback_.play(hui::audio::Cue::modal_close);
+    }
+}
+
+void App::open_files(const std::string &folder)
+{
+    overlay_ = Overlay::files;
+    files_folder_ = folder;
+    files_paths_.clear();
+    files_dirs_.clear();
+    std::vector<ui::ListItem> items;
+    if (folder.empty())
+    {
+        for (const std::string &drive : drive_roots())
+        {
+            ui::ListItem item = row(drive == "/data" ? "Console storage (/data)" : root_label(drive) + " (" + drive + ")");
+            item.chevron = true;
+            items.push_back(item);
+            files_paths_.push_back(drive);
+            files_dirs_.push_back(true);
+        }
+    }
+    else
+    {
+        std::vector<files::Entry> entries = files::list(folder);
+        std::sort(entries.begin(), entries.end(), [](const files::Entry &a, const files::Entry &b)
+                  { return a.dir != b.dir ? a.dir : lower(a.name) < lower(b.name); });
+        for (const files::Entry &entry : entries)
+        {
+            if (entry.name.empty() || entry.name[0] == '.')
+                continue;
+            const std::string path = files::join(folder, entry.name);
+            ui::ListItem item = row(entry.name);
+            item.chevron = entry.dir;
+            if (!entry.dir)
+                item.value = megabytes(files::size_of(path));
+            items.push_back(item);
+            files_paths_.push_back(path);
+            files_dirs_.push_back(entry.dir);
+        }
+        if (items.empty())
+        {
+            ui::ListItem none = row("Nothing here");
+            none.disabled = true;
+            items.push_back(none);
+            files_paths_.emplace_back();
+            files_dirs_.push_back(false);
+        }
+    }
+    files_list_.set_items(std::move(items));
+    files_list_.set_focus(0, true);
+    files_list_.enter();
+}
+
+void App::update_files(const InputFrame &input)
+{
+    const ui::Event event = files_list_.handle(input, feedback_);
+    if (event == ui::Event::cancelled)
+    {
+        const std::vector<std::string> drives = drive_roots();
+        const bool at_drive = std::find(drives.begin(), drives.end(), files_folder_) != drives.end();
+        if (files_folder_.empty() || (at_drive && drives.size() == 1))
+        {
+            overlay_ = Overlay::game;
+            return;
+        }
+        open_files(at_drive ? std::string() : files::parent(files_folder_));
+        return;
+    }
+    if (event != ui::Event::activated)
+        return;
+    const std::size_t focus = static_cast<std::size_t>(files_list_.focus());
+    if (focus >= files_paths_.size() || files_paths_[focus].empty())
+        return;
+    if (files_dirs_[focus])
+    {
+        open_files(files_paths_[focus]);
+        return;
+    }
+    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
+    if (copy == nullptr)
+        return;
+    overlay_ = Overlay::game;
+    if (!service_.add_game_file(*copy, *open_game_, files_paths_[focus]))
+        toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the install that is running.");
+    rebuild_actions();
+}
+
+void App::update_confirm(const InputFrame &input)
+{
+    const ui::Event event = dialog_.handle(input, feedback_);
+    if (event != ui::Event::activated && event != ui::Event::cancelled)
+        return;
+    const bool remove = event == ui::Event::activated && dialog_.choice() == 1;
+    dialog_.close(feedback_);
+    overlay_ = Overlay::game;
+    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
+    if (remove && copy != nullptr)
+        service_.remove(*copy);
+    rebuild_actions();
+}
+
+void App::update_menu(const InputFrame &input)
+{
+    const ui::Event event = menu_list_.handle(input, feedback_);
+    if (event == ui::Event::cancelled || input.is_pressed(Action::menu))
+    {
+        overlay_ = Overlay::none;
+        feedback_.play(hui::audio::Cue::modal_close);
+        return;
+    }
+    if (event != ui::Event::activated)
+        return;
+    overlay_ = Overlay::none;
+    switch (menu_list_.focus())
+    {
+    case 0:
+        service_.refresh_catalog(true);
+        break;
+    case 1:
+        service_.rescan();
+        break;
+    default:
+        quit_ = true;
+        break;
+    }
+}
+
+// ---- drawing ----
+
+void App::draw(Frame &frame)
+{
+    frame.backdrop = theme_.backdrop;
+    frame.backdrop.time = time_;
+    frame.scene.clear();
+    frame.overlay.clear();
+    frame.glass = overlay_ != Overlay::none;
+    ui::Canvas scene{frame.scene, fonts_, 0, time_};
+    draw_home(frame, scene);
+    ui::Canvas over{frame.overlay, fonts_, frame.glass_texture, time_};
+    if (overlay_ == Overlay::game || overlay_ == Overlay::files || overlay_ == Overlay::confirm_remove)
+        draw_game(frame, over);
+    if (overlay_ == Overlay::files)
+        draw_files(over);
+    if (overlay_ == Overlay::search)
+        draw_search(over);
+    if (overlay_ == Overlay::menu)
+    {
+        ui::Painter paint(frame.overlay, fonts_, theme_, frame.glass_texture);
+        frame.overlay.rounded_rect({0, 0, 1920, 1080}, 0, Color::rgb(0x000000, 0.45f));
+        paint.heading("RecompLauncher", 960, 350, 40, Align::center);
+        menu_list_.draw(over);
+    }
+    if (overlay_ == Overlay::confirm_remove)
+        dialog_.draw(over);
+    toasts_.draw(over);
+}
+
+void App::draw_hints(hui::gfx::DrawList &list, const ui::Hint *hints, int count)
+{
+    ui::HintLayout layout;
+    layout.cy = 1036.0f;
+    layout.size = 34.0f;
+    layout.text_size = 22.0f;
+    ui::draw_hints(list, fonts_, ui::GlyphStyle::dark(), hints, count, 1840.0f, true, layout);
+}
+
+void App::draw_home(Frame &frame, ui::Canvas &canvas)
+{
+    ui::Painter paint(frame.scene, fonts_, theme_);
+    const Color muted = theme_.text_muted;
+    const float title = paint.heading("RecompLauncher", 80, 96, 50);
+    paint.body("for PS5", 80 + title + 16, 96, 26, Color::rgb(kTeal));
+    std::string status;
+    if (catalog_ == nullptr)
+        status = catalog_state_.loading ? "Reading the list from recomplauncher.com\xE2\x80\xA6" : "No list yet";
+    else
+        status = std::to_string(catalog_->games.size()) + " of " + std::to_string(catalog_->listed) +
+                 " recomps run through Playden";
+    if (catalog_state_.offline)
+        status += " \xC2\xB7 offline copy";
+    paint.body(status, 1840, 80, 22, muted, Align::right);
+    paint.body(version_, 1840, 110, 18, Color::rgb(0xffffff, 0.35f), Align::right);
+    tabs_.draw(canvas);
+
+    if (catalog_ == nullptr)
+    {
+        const char *line = catalog_state_.loading ? "Loading the catalog\xE2\x80\xA6" : "The catalog couldn't be loaded.";
+        paint.heading(line, 960, 560, 34, Align::center);
+        if (!catalog_state_.error.empty())
+            paint.body(catalog_state_.error, 960, 610, 22, muted, Align::center);
+    }
+    else if (view_.empty())
+    {
+        const char *line = tab_ == Tab::installed ? "Nothing installed yet." : "No recomp matches.";
+        paint.heading(line, 960, 560, 34, Align::center);
+        if (tab_ == Tab::installed)
+            paint.body("Pick a recomp in All recomps and choose Install for Playden.", 960, 610, 22, muted,
+                       Align::center);
+    }
+    else
+    {
+        grid_.draw(canvas);
+    }
+
+    const Game *focused = game_at(grid_.focus());
+    if (focused != nullptr && overlay_ == Overlay::none)
+    {
+        const std::string line = focused->name + "  \xC2\xB7  " + catalog_->origin_name(focused->origin);
+        paint.body(line, 80, 1046, 24, theme_.text);
+    }
+    static const ui::Hint hints[] = {
+        {ui::Button::cross, "Open"},
+        {ui::Button::triangle, "Search"},
+        {ui::Button::square, "Refresh"},
+        {ui::Button::l1, "Tabs", ui::Button::r1},
+        {ui::Button::options, "Menu"},
+    };
+    if (overlay_ == Overlay::none)
+        draw_hints(frame.scene, hints, 5);
+}
+
+void App::draw_cell(ui::Canvas &canvas, const Rect &cell, int index, float focus)
+{
+    const Game *game = game_at(index);
+    if (game == nullptr)
+        return;
+    const float radius = 12.0f;
+    const Picture *cover = picture(game->cover, kCoverWidth, kCoverHeight);
+    if (cover != nullptr)
+    {
+        canvas.list.image(cover->texture, cell, hui::gfx::kFullUv, Color::rgb(0xffffff), radius);
+    }
+    else
+    {
+        // Until the cover arrives (or when there is none): the name on a colour.
+        canvas.list.rounded_rect(cell, radius, placeholder_color(game->id));
+        ui::paragraph(canvas.list, fonts_.semibold, game->name, cell.x + 16, cell.y + 44, 24, cell.w - 32, 30,
+                      Color::rgb(0xffffff, 0.9f), 4);
+        ui::text(canvas.list, fonts_.regular, ui::upper(game->origin), cell.x + 16, cell.y + cell.h - 18, 16,
+                 Color::rgb(0xffffff, 0.6f));
+    }
+    const Installed *copy = installed_copy(game->id);
+    const bool working = job_.running && job_.game_id == game->id;
+    if (copy == nullptr && !working)
+        return;
+    // A small plate in the corner: where it is in its life.
+    const char *label = working ? "Installing" : (copy->in_playden ? "In Playden" : "Ready");
+    const float width = fonts_.semibold.measure(label, 17) + 24;
+    const Rect plate{cell.x + 10, cell.y + 10, width, 32};
+    canvas.list.rounded_rect(plate, 16, working ? Color::rgb(0xf5a524) : Color::rgb(kTeal));
+    ui::text(canvas.list, fonts_.semibold, label, plate.cx(), plate.y + 22, 17, Color::rgb(0x03282a), Align::center);
+    (void)focus;
+}
+
+void App::draw_job(ui::Canvas &canvas, const Rect &area)
+{
+    ui::Painter paint(canvas.list, fonts_, theme_, canvas.glass);
+    const Progress &progress = job_.progress;
+    const float fraction = progress.total > 0 ? static_cast<float>(progress.done) / static_cast<float>(progress.total) : 0.0f;
+    std::string line = stage_text(progress.stage);
+    if (progress.stage == Progress::Stage::download && progress.total > 0)
+        line += "  " + megabytes(progress.done) + " of " + megabytes(progress.total);
+    else if (progress.total > 0)
+        line += "  " + std::to_string(static_cast<int>(fraction * 100.0f)) + "%";
+    paint.label(line, area.x, area.y + 24, 22, theme_.text);
+    paint.progress({area.x, area.y + 42, area.w, 12}, progress.total > 0 ? fraction : 0.05f + 0.05f * std::sin(time_ * 3.0f));
+}
+
+void App::draw_game(Frame &frame, ui::Canvas &canvas)
+{
+    if (open_game_ == nullptr)
+        return;
+    const Game &game = *open_game_;
+    hui::gfx::DrawList &list = frame.overlay;
+    ui::Painter paint(list, fonts_, theme_, frame.glass_texture);
+    // An opaque page: the grid behind must not show through.
+    list.rounded_rect({0, 0, 1920, 1080}, 0, Color::rgb(0x061014));
+    const Picture *hero = picture(game.hero, kHeroWidth, kHeroHeight);
+    if (hero != nullptr)
+    {
+        // Dimmed and fading out, so the title and text stay readable on any art.
+        list.image_gradient(hero->texture, {0, 0, 1920, 620}, hui::gfx::kFullUv, Color::rgb(0xffffff, 0.55f),
+                            Color::rgb(0xffffff, 0.0f));
+        list.gradient_rect({0, 0, 1920, 620}, 0, Color::rgb(0x061014, 0.0f), Color::rgb(0x061014, 0.85f));
+    }
+    const Picture *cover = picture(game.cover, kCoverWidth, kCoverHeight);
+    const Rect poster{80, 300, 300, 450};
+    list.shadow(poster, 14, 30, Color::rgb(0x000000, 0.6f));
+    if (cover != nullptr)
+        list.image(cover->texture, poster, hui::gfx::kFullUv, Color::rgb(0xffffff), 14);
+    else
+        list.rounded_rect(poster, 14, placeholder_color(game.id));
+
+    const float left = 430;
+    paint.heading(fonts_.display.font->fit(game.name, 56, 760), left, 380, 56);
+    std::string byline = game.game.empty() ? std::string() : game.game + "  \xC2\xB7  ";
+    byline += catalog_ != nullptr ? catalog_->origin_name(game.origin) : game.origin;
+    if (!game.author.empty())
+        byline += "  \xC2\xB7  by " + game.author;
+    paint.body(fonts_.regular.font->fit(byline, 24, 760), left, 428, 24, theme_.text_muted);
+    std::string facts = "Version " + (game.version.empty() ? std::string("?") : game.version);
+    if (!game.size.empty())
+        facts += "  \xC2\xB7  " + game.size;
+    if (!game.license.empty())
+        facts += "  \xC2\xB7  " + game.license;
+    paint.body(facts, left, 466, 22, Color::rgb(kTeal));
+
+    const std::string about = game.blurb.empty() ? game.description : game.blurb;
+    float y = ui::paragraph(list, fonts_.regular, about, left, 530, 26, 760, 36, theme_.text, 4);
+    y += 24;
+
+    const std::string needs = !game.files_what.empty() ? game.files_what : game.needs;
+    if (!needs.empty())
+    {
+        paint.label("WHAT YOU NEED", left, y, 18, Color::rgb(kTeal));
+        ui::paragraph(list, fonts_.regular, needs, left, y + 36, 22, 760, 30, theme_.text_muted, 4);
+    }
+
+    // The right column: what can be done, and what is happening.
+    const Installed *copy = installed_copy(game.id);
+    const Rect panel{1220, 300, 640, 700};
+    list.glass(frame.glass_texture, panel, 18, Color::rgb(0x0b1f2a, 0.55f));
+    float status_y = 350;
+    if (job_.running && job_.game_id == game.id)
+    {
+        draw_job(canvas, {1250, status_y - 30, 580, 70});
+    }
+    else if (copy != nullptr)
+    {
+        ui::paragraph(list, fonts_.regular, next_step_in_playden(*copy), 1250, status_y, 22, 580, 30, theme_.text, 4);
+        if (!copy->program.empty())
+            paint.body("Program: " + copy->program, 1250, status_y + 130, 20, theme_.text_muted);
+    }
+    else
+    {
+        ui::paragraph(list, fonts_.regular,
+                      "Installs the Windows build into Playden's import folder, with its icon and "
+                      "background for the PS5 Home screen. Playden runs it.",
+                      1250, status_y, 22, 580, 30, theme_.text_muted, 4);
+    }
+    action_list_.set_active(overlay_ == Overlay::game);
+    action_list_.draw(canvas);
+
+    static const ui::Hint hints[] = {{ui::Button::cross, "Choose"}, {ui::Button::circle, "Back"}};
+    if (overlay_ == Overlay::game)
+        draw_hints(list, hints, 2);
+}
+
+void App::draw_files(ui::Canvas &canvas)
+{
+    hui::gfx::DrawList &list = canvas.list;
+    ui::Painter paint(list, fonts_, theme_, canvas.glass);
+    list.rounded_rect({0, 0, 1920, 1080}, 0, Color::rgb(0x000000, 0.55f));
+    paint.heading("Pick your game file", 360, 150, 40);
+    const std::string where = files_folder_.empty() ? "Choose a drive" : files_folder_;
+    paint.body(where, 360, 194, 22, theme_.text_muted);
+    files_list_.draw(canvas);
+    static const ui::Hint hints[] = {{ui::Button::cross, "Open"}, {ui::Button::circle, "Up"}};
+    draw_hints(list, hints, 2);
+}
+
+void App::draw_search(ui::Canvas &canvas)
+{
+    hui::gfx::DrawList &list = canvas.list;
+    ui::Painter paint(list, fonts_, theme_, canvas.glass);
+    list.glass(canvas.glass, {340, 470, 1240, 560}, 20, Color::rgb(0x0b1f2a, 0.7f));
+    const Rect field{360, 490, 1200, 80};
+    paint.field(field, query_.empty() ? "Name, game or console" : query_, true, ui::Look{1.0f, 0.0f, false});
+    keyboard_.draw(canvas);
+}
+
+} // namespace rl
