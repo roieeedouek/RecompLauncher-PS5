@@ -8,3 +8,4 @@ src/rl/install.cpp
 src/rl/art.cpp
 src/rl/http.cpp
 src/rl/stb_image_impl.c
+src/rl/wine.cpp
