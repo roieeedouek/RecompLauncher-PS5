@@ -15,6 +15,11 @@
 #   wine-runner.bin        the runner, signed for the console
 #   win/                   Wine and Mesa/Zink from the release
 #   prospero-win-LICENSES/ the release's licence texts
+#
+# PW_RUNTIME_OVERLAY=<dir>: files laid over win/ after the release's, in the
+# same layout (wine/lib/wine/x86_64-unix/ntdll.prx, ...). For Wine modules
+# rebuilt from a prospero-win fork with tools/build_wine_ps5.sh, until the
+# change is in a release.
 
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -108,6 +113,12 @@ if [[ ! -d $runtime/win ]]; then
 fi
 rm -rf "$out/win" "$out/prospero-win-LICENSES"
 cp -a "$runtime/app/win" "$out/win"
+overlay=${PW_RUNTIME_OVERLAY:-}
+if [[ -n $overlay ]]; then
+    [[ -d $overlay ]] || { echo "PW_RUNTIME_OVERLAY is not a folder: $overlay" >&2; exit 2; }
+    cp -a "$overlay/." "$out/win/"
+    echo "Laid $overlay over win/"
+fi
 mkdir -p "$out/prospero-win-LICENSES"
 cp -a "$runtime/app/LICENSES/." "$runtime/app/LICENSE" "$runtime/app/THIRD_PARTY.md" "$runtime/app/SOURCES.txt" \
     "$out/prospero-win-LICENSES/"
