@@ -31,7 +31,10 @@ this app is for the PC recomps.
   An update keeps what the game wrote beside itself (saves, settings) and what you added.
 - **Your game file,** the way the catalog's `boot.files` says the recomp reads it: copied into a
   folder of the install (`folder`), or its path passed as an argument (`flag`). Pick a file, or
-  press Square to use a whole folder (an extracted disc). From a USB drive or `/data`.
+  press Square to use a whole folder (an extracted disc). From a USB drive or `/data`. A release
+  whose `recomplauncher.json` names its inputs (a Switch game, its update, `prod.keys`, firmware,
+  DLC) gets one row for each; the recomp reads each file where it is. An optional one left out
+  drops its argument, as on the desktop.
 - **Launch options,** typed on the on-screen keyboard, read the way Steam reads them:
   `--fullscreen`, or `DXVK_HUD=fps %command% --fullscreen`.
 - **Settings,** the game's own options its release lists in `recomplauncher.json` (`settings`):

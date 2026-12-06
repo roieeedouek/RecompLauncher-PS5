@@ -319,3 +319,83 @@ TEST(RlPlay, GameFillsInAsThePlayersCopy)
     ASSERT_TRUE(rl::expand_paths("--game={game}", context, &out, &error)) << error;
     EXPECT_EQ(out, "--game=Z:\\data\\dump");
 }
+
+namespace
+{
+
+// A Switch recomp's setup, cut down: the game, its update and keys are
+// required, the DLC is optional.
+constexpr const char *kInputsManifest = R"({
+  "format": 1,
+  "inputs": [
+    {"id": "game", "label": "Your base game", "formats": [{"type": "file", "extensions": ["nsp"]}]},
+    {"id": "update", "label": "Its update", "role": "update", "formats": [{"type": "file", "extensions": ["nsp"]}]},
+    {"id": "keys", "label": "prod.keys", "role": "key", "formats": [{"type": "file", "extensions": ["keys"]}]},
+    {"id": "dlc1", "label": "The DLC", "role": "dlc", "optional": true,
+     "formats": [{"type": "file", "extensions": ["nsp"]}]}
+  ],
+  "prepare": {"program": ["ewj.exe"],
+              "args": ["--base={input:game}", "--update={input:update}", "--keys={input:keys}", "--dlc={input:dlc1}"],
+              "done": ["{data}/built"]},
+  "start": {"program": ["ewj.exe"], "args": ["--play"]}
+})";
+
+rl::Installed release_with_inputs(const TempDir &dir)
+{
+    rl::Installed copy = release_with_manifest(dir);
+    EXPECT_TRUE(rl::files::write_atomic(copy.folder + "/recomplauncher.json", kInputsManifest));
+    copy.game_path = "/data/roms/base.nsp";
+    return copy;
+}
+
+} // namespace
+
+TEST(RlPlay, ARequiredInputNotPickedIsNamed)
+{
+    TempDir dir;
+    rl::Installed copy = release_with_inputs(dir);
+    copy.input_paths["keys"] = "/data/keys/prod.keys";
+    EXPECT_TRUE(rl::needs_game_file(copy, rl::Game()));
+    rl::PlayPlan plan;
+    std::string error;
+    EXPECT_FALSE(rl::make_plan(copy, rl::Game(), rl::PlayStep::prepare, &plan, &error));
+    EXPECT_EQ(error, "Pick your file for \"Its update\" first.");
+}
+
+TEST(RlPlay, AnOptionalInputNotPickedLeavesItsArgumentOut)
+{
+    TempDir dir;
+    rl::Installed copy = release_with_inputs(dir);
+    copy.input_paths["update"] = "/data/roms/update.nsp";
+    copy.input_paths["keys"] = "/data/keys/prod.keys";
+    EXPECT_FALSE(rl::needs_game_file(copy, rl::Game()));
+    rl::PlayPlan plan;
+    std::string error;
+    ASSERT_TRUE(rl::make_plan(copy, rl::Game(), rl::PlayStep::prepare, &plan, &error)) << error;
+    EXPECT_EQ(plan.profile.arguments,
+              "--base=Z:\\data\\roms\\base.nsp --update=Z:\\data\\roms\\update.nsp --keys=Z:\\data\\keys\\prod.keys");
+}
+
+TEST(RlPlay, APickedOptionalInputFillsIn)
+{
+    TempDir dir;
+    rl::Installed copy = release_with_inputs(dir);
+    copy.input_paths["update"] = "/data/roms/update.nsp";
+    copy.input_paths["keys"] = "/data/keys/prod.keys";
+    copy.input_paths["dlc1"] = "/data/roms/dlc.nsp";
+    rl::PlayPlan plan;
+    std::string error;
+    ASSERT_TRUE(rl::make_plan(copy, rl::Game(), rl::PlayStep::prepare, &plan, &error)) << error;
+    EXPECT_NE(plan.profile.arguments.find("--dlc=Z:\\data\\roms\\dlc.nsp"), std::string::npos);
+}
+
+TEST(RlPlay, AnInputsPathIsKeptWithTheGame)
+{
+    TempDir dir;
+    const rl::Installed copy = release_with_inputs(dir);
+    std::string error;
+    ASSERT_TRUE(rl::set_input_path(copy, "update", "/data/roms/update.nsp", &error)) << error;
+    std::string marker;
+    ASSERT_TRUE(rl::files::read_file(copy.folder + "/.recomplauncher.json", &marker));
+    EXPECT_NE(marker.find("\"input_paths\": {\"update\": \"/data/roms/update.nsp\"}"), std::string::npos);
+}

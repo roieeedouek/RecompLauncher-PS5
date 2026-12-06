@@ -7,6 +7,7 @@
 
 #include "rl/files.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace rl
@@ -143,6 +144,11 @@ PathContext windows_context(const Installed &installed)
     context.data = context.install + "\\recompdata";
     if (!installed.game_path.empty())
         context.inputs.emplace_back("game", windows_path_of(installed.game_path));
+    for (const auto &input : installed.input_paths)
+    {
+        if (!input.second.empty())
+            context.inputs.emplace_back(input.first, windows_path_of(input.second));
+    }
     return context;
 }
 
@@ -153,6 +159,11 @@ PathContext console_context(const Installed &installed)
     context.data = files::join(installed.folder, "recompdata");
     if (!installed.game_path.empty())
         context.inputs.emplace_back("game", installed.game_path);
+    for (const auto &input : installed.input_paths)
+    {
+        if (!input.second.empty())
+            context.inputs.emplace_back(input.first, input.second);
+    }
     return context;
 }
 
@@ -163,6 +174,56 @@ std::vector<std::pair<std::string, std::string>> launcher_environment()
             {"RECOMPLAUNCHER_VERSION", "ps5-0.2"},
             {"RECOMPLAUNCHER_MODE", "bigpicture"},
             {"RECOMPLAUNCHER_PAD", "playstation"}};
+}
+
+// Whether text names an input the player didn't pick ({input:id}, or {game}).
+bool names_unpicked_input(std::string_view text, const PathContext &context)
+{
+    std::size_t at = 0;
+    while ((at = text.find('{', at)) != std::string_view::npos)
+    {
+        const std::size_t end = text.find('}', at);
+        if (end == std::string_view::npos)
+            return false;
+        const std::string_view name = text.substr(at + 1, end - at - 1);
+        at = end + 1;
+        const bool copy = name == "game";
+        if (!copy && name.substr(0, 6) != "input:")
+            continue;
+        const std::string_view id = copy ? std::string_view("game") : name.substr(6);
+        const auto picked = [id](const auto &input) { return input.first == id; };
+        if (std::none_of(context.inputs.begin(), context.inputs.end(), picked))
+            return true;
+    }
+    return false;
+}
+
+// The first input the release requires that the player hasn't picked.
+const ManifestInput *missing_input(const Manifest &manifest, const Installed &installed)
+{
+    for (const ManifestInput &input : manifest.inputs)
+    {
+        if (!input.optional && input_path(installed, input.id).empty())
+            return &input;
+    }
+    return nullptr;
+}
+
+// A release step's arguments: one naming an input the player didn't pick
+// (an optional DLC) is left out, as on the desktop (profile.rs, with_inputs).
+bool expand_picked(const std::vector<std::string> &list, const PathContext &context, std::vector<std::string> *out,
+                   std::string *error)
+{
+    for (const std::string &item : list)
+    {
+        if (names_unpicked_input(item, context))
+            continue;
+        std::string value;
+        if (!expand_paths(item, context, &value, error))
+            return false;
+        out->push_back(value);
+    }
+    return true;
 }
 
 bool expand_all(const std::vector<std::string> &list, const PathContext &context, std::vector<std::string> *out,
@@ -261,13 +322,21 @@ bool make_plan(const Installed &installed, const Game &game, PlayStep step, Play
         from_release = &manifest.start;
     if (from_release != nullptr)
     {
+        const ManifestInput *missing = missing_input(manifest, installed);
+        if (missing != nullptr)
+        {
+            *error = "Pick your file for \"" + (missing->label.empty() ? missing->id : missing->label) + "\" first.";
+            return false;
+        }
         const std::string found = first_program(from_release->programs, installed.folder);
         if (!found.empty())
             program = found;
-        if (!expand_all(from_release->args, context, &arguments, error))
+        if (!expand_picked(from_release->args, context, &arguments, error))
             return false;
         for (const auto &variable : from_release->env)
         {
+            if (names_unpicked_input(variable.second, context))
+                continue;
             std::string value;
             if (!expand_paths(variable.second, context, &value, error))
                 return false;

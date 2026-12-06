@@ -85,7 +85,15 @@ std::string marker_json(const Installed &installed)
             picks += ", ";
         picks += json::quote(pick.first) + ": " + std::to_string(pick.second);
     }
-    out += "  \"picks\": " + picks + "}\n}\n";
+    out += "  \"picks\": " + picks + "},\n";
+    std::string inputs = "{";
+    for (const auto &input : installed.input_paths)
+    {
+        if (inputs.size() > 1)
+            inputs += ", ";
+        inputs += json::quote(input.first) + ": " + json::quote(input.second);
+    }
+    out += "  \"input_paths\": " + inputs + "}\n}\n";
     return out;
 }
 
@@ -116,6 +124,8 @@ bool read_marker(const std::string &folder, Installed *out)
     out->installed_at = static_cast<std::int64_t>(value["installed"].num());
     for (const auto &pick : value["picks"].members())
         out->picks[pick.first] = static_cast<int>(pick.second.num());
+    for (const auto &input : value["input_paths"].members())
+        out->input_paths[input.first] = input.second.str();
     out->folder = folder;
     return true;
 }
@@ -395,6 +405,7 @@ bool install(const Game &game, const Places &places, const Report &report, const
         installed.share_cpu = before.share_cpu;
         installed.pad_pointer = before.pad_pointer;
         installed.picks = before.picks;
+        installed.input_paths = before.input_paths;
         keep_written_files(target, game_folder);
         installed.game_files = before.game_files;
     }
@@ -558,6 +569,30 @@ bool set_setting_pick(const Installed &installed, const std::string &setting_id,
     return true;
 }
 
+bool set_input_path(const Installed &installed, const std::string &input_id, const std::string &source,
+                    std::string *error)
+{
+    Installed updated = installed;
+    if (input_id == "game")
+        updated.game_path = source;
+    else
+        updated.input_paths[input_id] = source;
+    if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
+    {
+        *error = "The choice couldn't be saved.";
+        return false;
+    }
+    return true;
+}
+
+std::string input_path(const Installed &installed, const std::string &input_id)
+{
+    if (input_id == "game")
+        return installed.game_path;
+    const auto found = installed.input_paths.find(input_id);
+    return found != installed.input_paths.end() ? found->second : std::string();
+}
+
 bool remove(const Installed &installed, std::string *error)
 {
     if (!files::remove_tree(installed.folder))
@@ -576,8 +611,8 @@ bool needs_game_file(const Installed &installed, const Game &game)
     {
         for (const ManifestInput &input : manifest.inputs)
         {
-            if (input.id == "game" && !input.optional)
-                return installed.game_path.empty();
+            if (!input.optional && input_path(installed, input.id).empty())
+                return true;
         }
         return false;
     }

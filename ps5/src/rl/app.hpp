@@ -196,7 +196,13 @@ class App
     const Game *open_game_ = nullptr;
     std::string open_game_id_;
     std::vector<GameAction> actions_;
+    // The release input behind each game_file row of actions_ ("" for others).
+    std::vector<std::string> action_inputs_;
     std::string files_folder_;
+    // The input the picker fills: "" for the game file of a release without
+    // named inputs; files_input_label_ is its heading.
+    std::string files_input_;
+    std::string files_input_label_;
     std::vector<std::string> files_paths_; // full paths behind files_list_ rows; "" = up
     std::vector<bool> files_dirs_;
     std::vector<std::string> program_paths_; // behind program_list_ rows; "" = the release's way

@@ -92,6 +92,8 @@ class Service
     // ---- jobs (one at a time; a request while one runs is refused) ----
     bool install(const Game &game);
     bool set_game_file(const Installed &installed, const Game &game, const std::string &source);
+    // Remembers the file or folder picked for one of the release's named inputs.
+    bool set_input_path(const Installed &installed, const std::string &input_id, const std::string &source);
     bool set_launch_options(const Installed &installed, const std::string &text);
     bool set_program_choice(const Installed &installed, const std::string &program);
     bool set_share_cpu(const Installed &installed, bool on);

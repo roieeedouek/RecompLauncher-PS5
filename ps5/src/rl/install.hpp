@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,6 +75,9 @@ struct Installed
     // The release's settings on the command line: setting id -> choice
     // (game_settings.hpp). Settings in a file live in that file.
     SettingPicks picks;
+    // The release's other named inputs (an update, keys, firmware, DLC):
+    // input id -> the console path the player picked. "game" is game_path.
+    std::map<std::string, std::string> input_paths;
 };
 
 // Every game folder with our marker in the games root.
@@ -135,11 +139,18 @@ bool mark_prepared(const Installed &installed, std::string *error);
 bool set_launch_options(const Installed &installed, const std::string &text, std::string *error);
 // Remembers a command-line setting's choice.
 bool set_setting_pick(const Installed &installed, const std::string &setting_id, int choice, std::string *error);
+// Remembers the file or folder the player picked for one of the release's
+// named inputs; the recomp reads it where it is.
+bool set_input_path(const Installed &installed, const std::string &input_id, const std::string &source,
+                    std::string *error);
+// The path picked for a named input, or "" when none was.
+std::string input_path(const Installed &installed, const std::string &input_id);
 
 // Deletes a game's folder, saves beside it included.
 bool remove(const Installed &installed, std::string *error);
 
-// Whether the game still needs the player's copy before Play is useful.
+// Whether the game still needs the player's copy (or another input the
+// release requires) before Play is useful.
 bool needs_game_file(const Installed &installed, const Game &game);
 
 } // namespace rl

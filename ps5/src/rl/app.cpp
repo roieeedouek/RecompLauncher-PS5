@@ -238,6 +238,7 @@ bool App::game_file_by_id(const std::string &id, const std::string &path)
 {
     if (!open_by_id(id) || installed_copy(id) == nullptr)
         return false;
+    files_input_.clear();
     pick_game_file(path);
     return true;
 }
@@ -563,13 +564,15 @@ void App::open_game(const Game &game)
 void App::rebuild_actions()
 {
     actions_.clear();
+    action_inputs_.clear();
     if (open_game_ == nullptr)
         return;
     const Installed *copy = installed_copy(open_game_->id);
     std::vector<ui::ListItem> items;
-    const auto add = [&](GameAction action, ui::ListItem item)
+    const auto add = [&](GameAction action, ui::ListItem item, const std::string &input = std::string())
     {
         actions_.push_back(action);
+        action_inputs_.push_back(input);
         item.tag = static_cast<int>(action);
         items.push_back(std::move(item));
     };
@@ -603,7 +606,17 @@ void App::rebuild_actions()
     const std::string &how = open_game_->files_how;
     Manifest manifest;
     const bool release_inputs = read_manifest(copy->folder, &manifest) && !manifest.inputs.empty();
-    if (release_inputs || how == "folder" || how == "flag" || how == "env")
+    // A release names each file it needs (its inputs): one row for each.
+    for (const ManifestInput &input : release_inputs ? manifest.inputs : std::vector<ManifestInput>())
+    {
+        const std::string picked = input_path(*copy, input.id);
+        ui::ListItem file = row(input.label.empty() ? input.id : input.label);
+        file.value = !picked.empty() ? files::base_name(picked) : input.optional ? "Optional" : "Needed";
+        file.chevron = true;
+        file.disabled = busy;
+        add(GameAction::game_file, file, input.id);
+    }
+    if (!release_inputs && (how == "folder" || how == "flag" || how == "env"))
     {
         ui::ListItem file = row("Your game file");
         file.value = needs_game_file(*copy, *open_game_) ? "Needed"
@@ -754,7 +767,10 @@ void App::update_game(const InputFrame &input)
     const int focus = action_list_.focus();
     if (focus < 0 || focus >= static_cast<int>(actions_.size()))
         return;
-    run_action(actions_[static_cast<std::size_t>(focus)]);
+    const std::size_t index = static_cast<std::size_t>(focus);
+    files_input_ = action_inputs_[index];
+    files_input_label_ = files_input_.empty() ? std::string() : action_list_.items()[index].title;
+    run_action(actions_[index]);
 }
 
 void App::update_search(const InputFrame &input)
@@ -831,7 +847,9 @@ void App::pick_game_file(const std::string &path)
     overlay_ = Overlay::game;
     if (copy == nullptr)
         return;
-    if (!service_.set_game_file(*copy, *open_game_, path))
+    const bool saved = files_input_.empty() ? service_.set_game_file(*copy, *open_game_, path)
+                                            : service_.set_input_path(*copy, files_input_, path);
+    if (!saved)
         toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
     rebuild_actions();
 }
@@ -1284,7 +1302,7 @@ void App::draw_game(Frame &frame, ui::Canvas &canvas)
         std::string status = "Ready to play. It runs in Windows on this PS5 (prospero-win). "
                              "Hold Options and Create for 3 s to close it.";
         if (needs_game_file(*copy, game))
-            status = "Installed. Add your game file, then press Play.";
+            status = "Installed. Add your game's files, then press Play.";
         else if (!prepared(*copy) && copy->program_choice.empty())
             status = "Play sets the game up first (its own step: your game's files, then its shaders). "
                      "Press Play again when it's back.";
@@ -1312,7 +1330,8 @@ void App::draw_files(ui::Canvas &canvas)
     hui::gfx::DrawList &list = canvas.list;
     ui::Painter paint(list, fonts_, theme_, canvas.glass);
     list.rounded_rect({0, 0, 1920, 1080}, 0, Color::rgb(0x000000, 0.55f));
-    paint.heading("Pick your game file", 360, 150, 40);
+    const std::string heading = files_input_label_.empty() ? "Pick your game file" : files_input_label_;
+    paint.heading(heading, 360, 150, files_input_label_.empty() ? 40.0f : 30.0f);
     const std::string where = files_folder_.empty() ? "Choose a drive" : files_folder_;
     paint.body(where, 360, 194, 22, theme_.text_muted);
     files_list_.draw(canvas);

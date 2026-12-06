@@ -360,6 +360,18 @@ bool Service::set_pad_pointer(const Installed &installed, bool on)
                      });
 }
 
+bool Service::set_input_path(const Installed &installed, const std::string &input_id, const std::string &source)
+{
+    return start_job(JobState::Kind::game_file, installed.id,
+                     [installed, input_id, source](std::string *message)
+                     {
+                         if (!rl::set_input_path(installed, input_id, source, message))
+                             return false;
+                         *message = files::base_name(source) + " is set up.";
+                         return true;
+                     });
+}
+
 bool Service::set_setting(const Installed &installed, const std::string &setting_id, int choice)
 {
     return start_job(JobState::Kind::options, installed.id,
