@@ -74,6 +74,14 @@ std::string profile_id(std::string_view catalog_id);
 // start with PW_, DXVK_, VKD3D_, MESA_, GALLIUM_, ZINK_, RADV_ or VK_.
 bool allowed_env_name(std::string_view name);
 
+// Sets variables every program in the prefix starts with: HKCU\Environment in
+// its user.reg, which Wine reads into a new process's environment. This is
+// how a game gets RECOMPLAUNCHER_DATA and other names the runner's profile
+// can't carry. The names set last time and not in vars are taken out again
+// (their list is kept in <prefix>/recomplauncher-env.txt).
+bool set_prefix_environment(const std::string &prefix, const std::vector<std::pair<std::string, std::string>> &vars,
+                            std::string *error);
+
 // The profile's text, or empty with *error set when a value can't be written
 // (too long, a line break, an architecture that isn't known).
 std::string profile_text(const Profile &profile, std::string *error);

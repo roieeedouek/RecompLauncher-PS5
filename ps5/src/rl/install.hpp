@@ -58,6 +58,11 @@ struct Installed
     std::string game_path;
     // The player's launch options, as typed.
     std::string launch_options;
+    // The release's prepare step ran (for one that names no done files).
+    bool prepared = false;
+    // The program the player picked for Play (Game Executable on the
+    // desktop), relative to the folder; empty plays the way the release says.
+    std::string program_choice;
 };
 
 // Every game folder with our marker in the games root.
@@ -101,6 +106,13 @@ bool install(const Game &game, const Places &places, const Report &report, const
 // how = flag or env records its path for Play to pass on.
 bool set_game_file(const Installed &installed, const Game &game, const std::string &source, const Report &report,
                    const std::atomic<bool> &cancel, std::string *error);
+
+// Saves the program the player picked for Play; empty goes back to the
+// release's own way.
+bool set_program_choice(const Installed &installed, const std::string &program, std::string *error);
+
+// Records that the release's prepare step ran.
+bool mark_prepared(const Installed &installed, std::string *error);
 
 // Saves the player's launch options for the game (checked at Play).
 bool set_launch_options(const Installed &installed, const std::string &text, std::string *error);

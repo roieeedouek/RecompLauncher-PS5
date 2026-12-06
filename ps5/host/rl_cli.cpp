@@ -128,13 +128,18 @@ int main(int argc, char **argv)
         }
         std::printf("installed %s %s (%s) into %s, program %s\n", installed.id.c_str(), installed.version.c_str(),
                     installed.file.c_str(), installed.folder.c_str(), installed.program.c_str());
-        rl::wine::Profile profile;
-        if (!rl::make_profile(installed, *game, &profile, &error))
+        for (const rl::PlayStep step : {rl::PlayStep::prepare, rl::PlayStep::play})
         {
-            std::printf("profile: %s\n", error.c_str());
-            return 0;
+            rl::PlayPlan plan;
+            if (!rl::make_plan(installed, *game, step, &plan, &error))
+            {
+                std::printf("plan: %s\n", error.c_str());
+                continue;
+            }
+            std::fputs(rl::wine::profile_text(plan.profile, &error).c_str(), stdout);
+            for (const auto &variable : plan.environment)
+                std::printf("; registry %s=%s\n", variable.first.c_str(), variable.second.c_str());
         }
-        std::fputs(rl::wine::profile_text(profile, &error).c_str(), stdout);
         return 0;
     }
     if (command == "scan" && argc >= 4)

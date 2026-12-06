@@ -73,6 +73,9 @@ class App
     bool open_by_id(const std::string &id);
     bool install_by_id(const std::string &id);
     bool play_by_id(const std::string &id);
+    bool game_file_by_id(const std::string &id, const std::string &path);
+    bool program_by_id(const std::string &id, const std::string &program);
+    bool options_by_id(const std::string &id, const std::string &text);
     // A game ready in the runner: main restarts the title into it.
     bool take_play_request(std::string *profile_id);
 
@@ -92,6 +95,7 @@ class App
         confirm_remove,
         menu,
         options,
+        program,
     };
     enum class GameAction : int
     {
@@ -100,6 +104,7 @@ class App
         install,
         game_file,
         options,
+        program,
         remove,
         cancel,
     };
@@ -132,6 +137,7 @@ class App
     void update_confirm(const hui::InputFrame &input);
     void update_menu(const hui::InputFrame &input);
     void update_options(const hui::InputFrame &input);
+    void update_program(const hui::InputFrame &input);
     void pick_game_file(const std::string &path);
     void open_game(const Game &game);
     void rebuild_actions();
@@ -179,12 +185,14 @@ class App
     std::string files_folder_;
     std::vector<std::string> files_paths_; // full paths behind files_list_ rows; "" = up
     std::vector<bool> files_dirs_;
+    std::vector<std::string> program_paths_; // behind program_list_ rows; "" = the release's way
 
     hui::ui::TabBar tabs_;
     hui::ui::GridView grid_;
     hui::ui::ListView action_list_;
     hui::ui::ListView files_list_;
     hui::ui::ListView menu_list_;
+    hui::ui::ListView program_list_;
     hui::ui::Keyboard keyboard_;
     hui::ui::Dialog dialog_;
     hui::ui::ToastStack toasts_;

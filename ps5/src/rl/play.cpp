@@ -130,71 +130,176 @@ std::string windows_path_of(std::string_view console_path)
     return out;
 }
 
-bool make_profile(const Installed &installed, const Game &game, wine::Profile *out, std::string *error)
+namespace
 {
-    const std::string folder = files::base_name(installed.folder);
-    const std::string program = files::join(installed.folder, installed.program);
-    wine::Profile profile;
-    profile.id = wine::profile_id(installed.id);
-    profile.name = installed.name.substr(0, 96);
-    profile.executable = wine::windows_path(folder, installed.program);
-    const std::string program_folder = files::parent(installed.program);
-    profile.working_directory = wine::windows_path(folder, program_folder == "/" ? std::string() : program_folder);
-    profile.architecture = wine::architecture_of(program);
+
+// The paths of the game as Windows sees them, and as the console does.
+PathContext windows_context(const Installed &installed)
+{
+    PathContext context;
+    context.install = wine::windows_path(files::base_name(installed.folder), "");
+    context.data = context.install + "\\recompdata";
+    if (!installed.game_path.empty())
+        context.inputs.emplace_back("game", windows_path_of(installed.game_path));
+    return context;
+}
+
+PathContext console_context(const Installed &installed)
+{
+    PathContext context;
+    context.install = installed.folder;
+    context.data = files::join(installed.folder, "recompdata");
+    if (!installed.game_path.empty())
+        context.inputs.emplace_back("game", installed.game_path);
+    return context;
+}
+
+// The variables every game gets from RecompLauncher (docs/DEVELOPERS.md, start).
+std::vector<std::pair<std::string, std::string>> launcher_environment()
+{
+    return {{"RECOMPLAUNCHER", "1"},
+            {"RECOMPLAUNCHER_VERSION", "ps5-0.2"},
+            {"RECOMPLAUNCHER_MODE", "bigpicture"},
+            {"RECOMPLAUNCHER_PAD", "playstation"}};
+}
+
+bool expand_all(const std::vector<std::string> &list, const PathContext &context, std::vector<std::string> *out,
+                std::string *error)
+{
+    for (const std::string &item : list)
+    {
+        std::string value;
+        if (!expand_paths(item, context, &value, error))
+            return false;
+        out->push_back(value);
+    }
+    return true;
+}
+
+} // namespace
+
+bool prepared(const Installed &installed)
+{
+    Manifest manifest;
+    if (!read_manifest(installed.folder, &manifest) || !manifest.prepare.present)
+        return true;
+    if (manifest.prepare.done.empty())
+        return installed.prepared;
+    const PathContext context = console_context(installed);
+    for (const std::string &done : manifest.prepare.done)
+    {
+        std::string path;
+        std::string error;
+        if (!expand_paths(done, context, &path, &error) || !files::exists(path))
+            return false;
+    }
+    return true;
+}
+
+PlayStep next_step(const Installed &installed)
+{
+    // A program the player picked plays as it is: no release step first.
+    if (!installed.program_choice.empty())
+        return PlayStep::play;
+    return prepared(installed) ? PlayStep::play : PlayStep::prepare;
+}
+
+bool make_plan(const Installed &installed, const Game &game, PlayStep step, PlayPlan *out, std::string *error)
+{
+    PlayPlan plan;
+    Manifest manifest;
+    const bool has_manifest = read_manifest(installed.folder, &manifest);
+    const PathContext context = windows_context(installed);
+    std::string program = installed.program;
+    std::vector<std::string> arguments;
+    std::vector<std::pair<std::string, std::string>> program_env;
+    std::string id = wine::profile_id(installed.id);
+    std::string name = installed.name;
+
+    // A program the player picked runs with their launch options and nothing
+    // else, as Game Executable does on the desktop.
+    const bool chosen = step == PlayStep::play && !installed.program_choice.empty();
+    if (chosen)
+        program = installed.program_choice;
+    const ManifestProgram *from_release = nullptr;
+    if (has_manifest && step == PlayStep::prepare && manifest.prepare.present)
+        from_release = &manifest.prepare;
+    if (has_manifest && step == PlayStep::play && manifest.start.present && !chosen)
+        from_release = &manifest.start;
+    if (from_release != nullptr)
+    {
+        const std::string found = first_program(from_release->programs, installed.folder);
+        if (!found.empty())
+            program = found;
+        if (!expand_all(from_release->args, context, &arguments, error))
+            return false;
+        for (const auto &variable : from_release->env)
+        {
+            std::string value;
+            if (!expand_paths(variable.second, context, &value, error))
+                return false;
+            program_env.emplace_back(variable.first, value);
+        }
+    }
+    if (step == PlayStep::prepare)
+    {
+        id = wine::profile_id(installed.id + "-prepare");
+        name = installed.name + " setup";
+    }
+    if (step == PlayStep::setup)
+    {
+        program = setup_program(installed, game);
+        if (program.empty())
+        {
+            *error = "This recomp has no setup program that can run on the PS5.";
+            return false;
+        }
+        id = wine::profile_id(installed.id + "-setup");
+        name = installed.name + " setup";
+    }
+
+    if (step == PlayStep::play && from_release == nullptr && !chosen)
+    {
+        // No release file: the catalog's boot block says how it starts.
+        std::vector<std::string> catalog_words;
+        if (split_words(game.boot_args, &catalog_words))
+            arguments.insert(arguments.end(), catalog_words.begin(), catalog_words.end());
+        const bool by_path = game.files_how == "flag" || game.files_how == "env";
+        if (by_path && installed.game_path.empty())
+        {
+            *error = "Pick your game file first: " + (game.files_what.empty() ? game.needs : game.files_what);
+            return false;
+        }
+        const std::string path = windows_path_of(installed.game_path);
+        if (game.files_how == "flag" && !game.files_flag.empty() && game.files_flag.back() == '=')
+            arguments.push_back(game.files_flag + path);
+        else if (game.files_how == "flag" && !game.files_flag.empty())
+            arguments.insert(arguments.end(), {game.files_flag, path});
+        if (game.files_how == "env" && !game.files_env.empty())
+            program_env.emplace_back(game.files_env, path);
+    }
+
+    if (step == PlayStep::play)
+    {
+        LaunchOptions options;
+        if (!parse_launch_options(installed.launch_options, &options, error))
+            return false;
+        arguments.insert(arguments.end(), options.args.begin(), options.args.end());
+        program_env.insert(program_env.end(), options.env.begin(), options.env.end());
+    }
+
+    wine::Profile &profile = plan.profile;
+    profile.id = id;
+    profile.name = name.substr(0, 96);
+    profile.executable = wine::windows_path(files::base_name(installed.folder), program);
+    const std::string program_folder = files::parent(program);
+    profile.working_directory =
+        wine::windows_path(files::base_name(installed.folder), program_folder == "/" ? std::string() : program_folder);
+    profile.architecture = wine::architecture_of(files::join(installed.folder, program));
     if (profile.architecture == wine::Architecture::unknown)
     {
-        *error = installed.program + " isn't a Windows program the runner can start.";
+        *error = program + " isn't a Windows program the runner can start.";
         return false;
-    }
-
-    std::vector<std::string> arguments;
-    std::vector<std::string> catalog_words;
-    if (!split_words(game.boot_args, &catalog_words))
-        catalog_words.clear();
-    arguments.insert(arguments.end(), catalog_words.begin(), catalog_words.end());
-
-    const bool by_path = game.files_how == "flag" || game.files_how == "env";
-    if (by_path && installed.game_path.empty())
-    {
-        *error = "Pick your game file first: " + (game.files_what.empty() ? game.needs : game.files_what);
-        return false;
-    }
-    if (game.files_how == "flag" && !game.files_flag.empty())
-    {
-        const std::string path = windows_path_of(installed.game_path);
-        // "--root=" takes its value joined; a plain flag takes the next word.
-        if (game.files_flag.back() == '=')
-            arguments.push_back(game.files_flag + path);
-        else
-        {
-            arguments.push_back(game.files_flag);
-            arguments.push_back(path);
-        }
-    }
-    if (game.files_how == "env" && !game.files_env.empty())
-    {
-        if (!wine::allowed_env_name(game.files_env))
-        {
-            *error = "This recomp reads your copy from the variable " + game.files_env +
-                     ", which the runner can't pass to games yet.";
-            return false;
-        }
-        profile.env.emplace_back(game.files_env, windows_path_of(installed.game_path));
-    }
-
-    LaunchOptions options;
-    if (!parse_launch_options(installed.launch_options, &options, error))
-        return false;
-    arguments.insert(arguments.end(), options.args.begin(), options.args.end());
-    for (const auto &variable : options.env)
-    {
-        if (!wine::allowed_env_name(variable.first))
-        {
-            *error = "The runner passes only variables starting with PW_, DXVK_, VKD3D_, MESA_, GALLIUM_, "
-                     "ZINK_, RADV_ or VK_ to games; " + variable.first + " isn't one.";
-            return false;
-        }
-        profile.env.push_back(variable);
     }
     for (const std::string &word : arguments)
     {
@@ -202,7 +307,22 @@ bool make_profile(const Installed &installed, const Game &game, wine::Profile *o
             profile.arguments += ' ';
         profile.arguments += quote_argument(word);
     }
-    *out = profile;
+    // The runner's own variables go in the profile; every other one in the
+    // prefix's registry, which Wine hands the game when it starts.
+    plan.environment = launcher_environment();
+    if (has_manifest)
+    {
+        plan.environment.emplace_back("RECOMPLAUNCHER_DATA", context.data);
+        plan.make_folder = files::join(installed.folder, "recompdata");
+    }
+    for (const auto &variable : program_env)
+    {
+        if (wine::allowed_env_name(variable.first) && profile.env.size() < 5)
+            profile.env.push_back(variable);
+        else
+            plan.environment.push_back(variable);
+    }
+    *out = plan;
     return true;
 }
 
@@ -217,28 +337,6 @@ std::string setup_program(const Installed &installed, const Game &game)
             return program;
     }
     return {};
-}
-
-bool make_setup_profile(const Installed &installed, const Game &game, wine::Profile *out, std::string *error)
-{
-    const std::string program = setup_program(installed, game);
-    if (program.empty())
-    {
-        *error = "This recomp has no setup program that can run on the PS5.";
-        return false;
-    }
-    Installed setup = installed;
-    setup.program = program;
-    setup.launch_options.clear();
-    Game plain = game;
-    plain.boot_args.clear();
-    // The setup asks for the player's copy itself (boot.files how = setup).
-    plain.files_how.clear();
-    if (!make_profile(setup, plain, out, error))
-        return false;
-    out->id = wine::profile_id(installed.id + "-setup");
-    out->name = (installed.name + " setup").substr(0, 96);
-    return true;
 }
 
 bool ensure_prefix(const std::string &template_folder, const wine::Layout &layout, const Report &report,

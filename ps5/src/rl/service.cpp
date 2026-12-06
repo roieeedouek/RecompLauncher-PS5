@@ -322,6 +322,19 @@ bool Service::set_launch_options(const Installed &installed, const std::string &
                      });
 }
 
+bool Service::set_program_choice(const Installed &installed, const std::string &program)
+{
+    return start_job(JobState::Kind::options, installed.id,
+                     [installed, program](std::string *error)
+                     {
+                         if (!rl::set_program_choice(installed, program, error))
+                             return false;
+                         *error = program.empty() ? "Play runs the game the way its release says."
+                                                  : "Play runs " + files::base_name(program) + ".";
+                         return true;
+                     });
+}
+
 bool Service::play(const Installed &installed, const Game &game, bool setup)
 {
     return start_job(JobState::Kind::play, installed.id,
@@ -332,18 +345,28 @@ bool Service::play(const Installed &installed, const Game &game, bool setup)
                              std::lock_guard<std::mutex> lock(mutex_);
                              job_.progress = progress;
                          };
-                         wine::Profile profile;
-                         const bool made = setup ? make_setup_profile(installed, game, &profile, error)
-                                                 : make_profile(installed, game, &profile, error);
-                         if (!made)
+                         const PlayStep step = setup ? PlayStep::setup : next_step(installed);
+                         PlayPlan plan;
+                         if (!make_plan(installed, game, step, &plan, error))
                              return false;
                          if (!ensure_prefix(wine_template_, layout_, report, cancel_, error))
                              return false;
-                         if (!write_profile(layout_, profile, error))
+                         if (!plan.make_folder.empty())
+                             files::make_dirs(plan.make_folder);
+                         if (!write_profile(layout_, plan.profile, error))
+                             return false;
+                         if (!wine::set_prefix_environment(layout_.prefix(), plan.environment, error))
+                             return false;
+                         // A prepare step that names no done files counts as
+                         // finished once it has run (docs/DEVELOPERS.md).
+                         Manifest manifest;
+                         const bool no_done = read_manifest(installed.folder, &manifest) && manifest.prepare.done.empty();
+                         if (step == PlayStep::prepare && no_done && !mark_prepared(installed, error))
                              return false;
                          std::lock_guard<std::mutex> lock(mutex_);
-                         play_ready_ = profile.id;
-                         *error = "Starting " + installed.name + ".";
+                         play_ready_ = plan.profile.id;
+                         *error = step == PlayStep::prepare ? "Setting " + installed.name + " up first. Press Play again when it's back."
+                                                            : "Starting " + installed.name + ".";
                          return true;
                      });
 }

@@ -147,6 +147,127 @@ bool allowed_env_name(std::string_view name)
     return false;
 }
 
+namespace
+{
+
+std::string folded(std::string_view text)
+{
+    std::string out(text);
+    for (char &c : out)
+    {
+        if (c >= 'a' && c <= 'z')
+            c = static_cast<char>(c - 'a' + 'A');
+    }
+    return out;
+}
+
+// A registry string as Wine's .reg files write it.
+std::string reg_string(std::string_view text)
+{
+    std::string out = "\"";
+    for (const char c : text)
+    {
+        if (c == '\\' || c == '"')
+            out += '\\';
+        out += c;
+    }
+    out += '"';
+    return out;
+}
+
+std::vector<std::string> split_lines(const std::string &text)
+{
+    std::vector<std::string> lines;
+    std::size_t at = 0;
+    while (at <= text.size())
+    {
+        const std::size_t end = text.find('\n', at);
+        if (end == std::string::npos)
+        {
+            if (at < text.size())
+                lines.push_back(text.substr(at));
+            break;
+        }
+        lines.push_back(text.substr(at, end - at));
+        at = end + 1;
+    }
+    return lines;
+}
+
+} // namespace
+
+bool set_prefix_environment(const std::string &prefix, const std::vector<std::pair<std::string, std::string>> &vars,
+                            std::string *error)
+{
+    const std::string registry = files::join(prefix, "user.reg");
+    const std::string managed_path = files::join(prefix, "recomplauncher-env.txt");
+    std::string text;
+    if (!files::read_file(registry, &text, 64 << 20))
+    {
+        *error = "The Windows folder has no user registry.";
+        return false;
+    }
+    std::string managed_text;
+    files::read_file(managed_path, &managed_text, 64 * 1024);
+    std::vector<std::string> drop;
+    for (const std::string &name : split_lines(managed_text))
+    {
+        if (!name.empty())
+            drop.push_back(folded(name));
+    }
+    for (const auto &variable : vars)
+        drop.push_back(folded(variable.first));
+
+    std::vector<std::string> lines = split_lines(text);
+    std::size_t header = lines.size();
+    for (std::size_t i = 0; i < lines.size(); ++i)
+    {
+        if (lines[i] == "[Environment]" || lines[i].compare(0, 14, "[Environment] ") == 0)
+        {
+            header = i;
+            break;
+        }
+    }
+    if (header == lines.size())
+    {
+        lines.emplace_back();
+        lines.emplace_back("[Environment] 0");
+        header = lines.size() - 1;
+    }
+    std::vector<std::string> out(lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(header) + 1);
+    std::size_t at = header + 1;
+    if (at < lines.size() && lines[at].compare(0, 6, "#time=") == 0)
+        out.push_back(lines[at++]);
+    std::string names;
+    for (const auto &variable : vars)
+    {
+        out.push_back(reg_string(variable.first) + "=" + reg_string(variable.second));
+        names += variable.first + "\n";
+    }
+    for (; at < lines.size(); ++at)
+    {
+        const std::string &line = lines[at];
+        const bool next_key = !line.empty() && line[0] == '[';
+        if (next_key)
+            break;
+        bool ours = false;
+        for (const std::string &name : drop)
+            ours = ours || folded(line).compare(0, name.size() + 3, "\"" + name + "\"=") == 0;
+        if (!ours)
+            out.push_back(line);
+    }
+    out.insert(out.end(), lines.begin() + static_cast<std::ptrdiff_t>(at), lines.end());
+    std::string result;
+    for (const std::string &line : out)
+        result += line + "\n";
+    if (!files::write_atomic(registry, result) || !files::write_atomic(managed_path, names))
+    {
+        *error = "Can't write the Windows folder's variables.";
+        return false;
+    }
+    return true;
+}
+
 std::string profile_text(const Profile &profile, std::string *error)
 {
     const bool good = fits(profile.id, kIdMax, "The id", error) && fits(profile.name, kNameMax, "The name", error) &&

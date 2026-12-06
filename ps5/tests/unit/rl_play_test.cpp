@@ -100,9 +100,10 @@ TEST(RlPlay, ProfileCarriesCatalogArgsTheCopyAndTheOptions)
     game.files_how = "flag";
     game.files_flag = "--game_data_root";
     game.boot_args = "--gpu_plugin=xenos";
-    rl::wine::Profile profile;
+    rl::PlayPlan plan;
     std::string error;
-    ASSERT_TRUE(rl::make_profile(copy, game, &profile, &error)) << error;
+    ASSERT_TRUE(rl::make_plan(copy, game, rl::PlayStep::play, &plan, &error)) << error;
+    const rl::wine::Profile &profile = plan.profile;
     EXPECT_EQ(profile.id, "pgr4-recomp");
     EXPECT_EQ(profile.executable, "C:\\Games\\PGR4 Recomp\\bin\\pgr4.exe");
     EXPECT_EQ(profile.working_directory, "C:\\Games\\PGR4 Recomp\\bin");
@@ -118,23 +119,33 @@ TEST(RlPlay, ProfileWaitsForTheCopy)
     rl::Game game;
     game.files_how = "flag";
     game.files_flag = "--iso=";
-    rl::wine::Profile profile;
+    rl::PlayPlan plan;
     std::string error;
-    EXPECT_FALSE(rl::make_profile(copy, game, &profile, &error));
+    EXPECT_FALSE(rl::make_plan(copy, game, rl::PlayStep::play, &plan, &error));
     copy.game_path = "/data/x.iso";
-    ASSERT_TRUE(rl::make_profile(copy, game, &profile, &error)) << error;
-    EXPECT_EQ(profile.arguments, "--iso=Z:\\data\\x.iso");
+    ASSERT_TRUE(rl::make_plan(copy, game, rl::PlayStep::play, &plan, &error)) << error;
+    EXPECT_EQ(plan.profile.arguments, "--iso=Z:\\data\\x.iso");
 }
 
-TEST(RlPlay, VariablesTheRunnerCantPassAreRefused)
+TEST(RlPlay, OtherVariablesGoThroughTheRegistry)
 {
     TempDir dir;
     rl::Installed copy = installed_in(dir);
-    copy.launch_options = "MY_GAME=1 %command%";
-    rl::wine::Profile profile;
+    copy.launch_options = "MY_GAME=1 DXVK_HUD=fps %command%";
+    rl::PlayPlan plan;
     std::string error;
-    EXPECT_FALSE(rl::make_profile(copy, rl::Game(), &profile, &error));
-    EXPECT_NE(error.find("MY_GAME"), std::string::npos);
+    ASSERT_TRUE(rl::make_plan(copy, rl::Game(), rl::PlayStep::play, &plan, &error)) << error;
+    ASSERT_EQ(plan.profile.env.size(), 1u);
+    EXPECT_EQ(plan.profile.env[0].first, "DXVK_HUD");
+    bool mine = false;
+    bool launcher = false;
+    for (const auto &variable : plan.environment)
+    {
+        mine = mine || (variable.first == "MY_GAME" && variable.second == "1");
+        launcher = launcher || (variable.first == "RECOMPLAUNCHER" && variable.second == "1");
+    }
+    EXPECT_TRUE(mine);
+    EXPECT_TRUE(launcher);
 }
 
 TEST(RlPlay, TemplateGoesInPlaceAndKeepsInstalledGames)
@@ -174,12 +185,115 @@ TEST(RlPlay, SetupRunsTheRecompsOwnExeOnly)
     rl::Game game;
     game.boot_setup = "PGR4.EXE";
     EXPECT_EQ(rl::setup_program(copy, game), "bin/pgr4.exe");
-    rl::wine::Profile profile;
+    rl::PlayPlan plan;
     std::string error;
-    ASSERT_TRUE(rl::make_setup_profile(copy, game, &profile, &error)) << error;
-    EXPECT_EQ(profile.id, "pgr4-recomp-setup");
+    ASSERT_TRUE(rl::make_plan(copy, game, rl::PlayStep::setup, &plan, &error)) << error;
+    EXPECT_EQ(plan.profile.id, "pgr4-recomp-setup");
     game.boot_setup = "Install.bat";
     EXPECT_EQ(rl::setup_program(copy, game), "");
+}
+
+// Earthworm Jim HD's file, cut down: an input, prepare and start.
+constexpr const char *kManifest = R"({
+  "format": 1,
+  "inputs": [{"id": "game", "label": "Your package.", "formats": [{"type": "file"}]}],
+  "prepare": {"program": ["ewj.exe", "EWJ.AppImage"], "args": ["--prepare", "--game={input:game}"],
+              "done": ["{data}/ewj.prepared"], "label": "Your game"},
+  "start": {"program": ["ewj.exe"], "args": ["--play"]}
+})";
+
+rl::Installed release_with_manifest(const TempDir &dir)
+{
+    rl::Installed copy = installed_in(dir);
+    rl::files::write_atomic(copy.folder + "/ewj.exe", [] {
+        std::string pe(0x48, '\0');
+        pe[0] = 'M';
+        pe[1] = 'Z';
+        pe[0x3c] = 0x40;
+        pe[0x40] = 'P';
+        pe[0x41] = 'E';
+        pe[0x44] = static_cast<char>(0x64);
+        pe[0x45] = static_cast<char>(0x86);
+        return pe;
+    }());
+    EXPECT_TRUE(rl::files::write_atomic(copy.folder + "/recomplauncher.json", kManifest));
+    copy.id = "ewj";
+    return copy;
+}
+
+TEST(RlPlay, ReleaseFileNeedsItsCopyThenPreparesThenPlays)
+{
+    TempDir dir;
+    rl::Installed copy = release_with_manifest(dir);
+    rl::Game game;
+    EXPECT_TRUE(rl::needs_game_file(copy, game));
+    copy.game_path = "/data/jim/584109E2/000D0000/8510D3A1";
+    EXPECT_FALSE(rl::needs_game_file(copy, game));
+    EXPECT_EQ(rl::next_step(copy), rl::PlayStep::prepare);
+
+    rl::PlayPlan plan;
+    std::string error;
+    ASSERT_TRUE(rl::make_plan(copy, game, rl::PlayStep::prepare, &plan, &error)) << error;
+    EXPECT_EQ(plan.profile.id, "ewj-prepare");
+    EXPECT_EQ(plan.profile.executable, "C:\\Games\\PGR4 Recomp\\ewj.exe");
+    EXPECT_EQ(plan.profile.arguments, "--prepare --game=Z:\\data\\jim\\584109E2\\000D0000\\8510D3A1");
+    bool data = false;
+    for (const auto &variable : plan.environment)
+        data = data || (variable.first == "RECOMPLAUNCHER_DATA" && variable.second == "C:\\Games\\PGR4 Recomp\\recompdata");
+    EXPECT_TRUE(data);
+
+    ASSERT_TRUE(rl::files::make_dirs(copy.folder + "/recompdata"));
+    ASSERT_TRUE(rl::files::write_atomic(copy.folder + "/recompdata/ewj.prepared", ""));
+    EXPECT_EQ(rl::next_step(copy), rl::PlayStep::play);
+    ASSERT_TRUE(rl::make_plan(copy, game, rl::PlayStep::play, &plan, &error)) << error;
+    EXPECT_EQ(plan.profile.id, "ewj");
+    EXPECT_EQ(plan.profile.arguments, "--play");
+}
+
+TEST(RlPlay, AChosenProgramRunsWithOnlyTheLaunchOptions)
+{
+    TempDir dir;
+    rl::Installed copy = release_with_manifest(dir);
+    copy.program_choice = "bin/pgr4.exe";
+    copy.launch_options = "--gpu.driver=vulkan";
+    EXPECT_EQ(rl::next_step(copy), rl::PlayStep::play);
+    rl::PlayPlan plan;
+    std::string error;
+    ASSERT_TRUE(rl::make_plan(copy, rl::Game(), rl::PlayStep::play, &plan, &error)) << error;
+    EXPECT_EQ(plan.profile.executable, "C:\\Games\\PGR4 Recomp\\bin\\pgr4.exe");
+    EXPECT_EQ(plan.profile.arguments, "--gpu.driver=vulkan");
+    bool data = false;
+    for (const auto &variable : plan.environment)
+        data = data || variable.first == "RECOMPLAUNCHER_DATA";
+    EXPECT_TRUE(data);
+}
+
+TEST(RlPlay, PathsTheConsoleHasNoCounterpartForAreNamed)
+{
+    rl::PathContext context;
+    context.install = "C:\\Games\\X";
+    std::string out;
+    std::string error;
+    EXPECT_FALSE(rl::expand_paths("{documents}/x", context, &out, &error));
+    EXPECT_NE(error.find("{documents}"), std::string::npos);
+    EXPECT_FALSE(rl::expand_paths("{input:disc2}", context, &out, &error));
+    ASSERT_TRUE(rl::expand_paths("{install}\\a", context, &out, &error));
+    EXPECT_EQ(out, "C:\\Games\\X\\a");
+}
+
+TEST(RlPlay, PrefixVariablesReplaceTheLastGamesOnes)
+{
+    TempDir dir;
+    const std::string reg = "WINE REGISTRY Version 2\n\n[Environment] 17\n#time=1\n\"TEMP\"=\"C:\\\\t\"\n\n[Keyboard] 1\n\"1\"=\"x\"\n";
+    ASSERT_TRUE(rl::files::write_atomic(dir.path() + "/user.reg", reg));
+    std::string error;
+    ASSERT_TRUE(rl::wine::set_prefix_environment(dir.path(), {{"DHD_ISO", "Z:\\a b.iso"}}, &error)) << error;
+    ASSERT_TRUE(rl::wine::set_prefix_environment(dir.path(), {{"RECOMPLAUNCHER_DATA", "C:\\d"}}, &error)) << error;
+    std::string text;
+    ASSERT_TRUE(rl::files::read_file(dir.path() + "/user.reg", &text));
+    EXPECT_EQ(text.find("DHD_ISO"), std::string::npos);
+    EXPECT_NE(text.find("[Environment] 17\n#time=1\n\"RECOMPLAUNCHER_DATA\"=\"C:\\\\d\"\n\"TEMP\""), std::string::npos);
+    EXPECT_NE(text.find("[Keyboard] 1\n\"1\"=\"x\""), std::string::npos);
 }
 
 } // namespace

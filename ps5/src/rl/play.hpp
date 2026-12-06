@@ -13,6 +13,7 @@
 
 #include "rl/catalog.hpp"
 #include "rl/install.hpp"
+#include "rl/manifest.hpp"
 #include "rl/wine.hpp"
 
 #include <string>
@@ -43,16 +44,37 @@ std::string quote_argument(std::string_view word);
 // A console path as the game sees it in Wine: Z:\ is the console's root.
 std::string windows_path_of(std::string_view console_path);
 
-// The profile for the game, or false with *error saying what to fix.
-bool make_profile(const Installed &installed, const Game &game, wine::Profile *out, std::string *error);
+// What Play runs: the runner's profile, and the variables the game starts
+// with that the profile can't carry (set in the prefix's registry).
+struct PlayPlan
+{
+    wine::Profile profile;
+    std::vector<std::pair<std::string, std::string>> environment;
+    // A folder to make before it starts ({data}, when the release has a file).
+    std::string make_folder;
+};
+
+enum class PlayStep
+{
+    play,    // the game itself
+    prepare, // the release's own prepare step (recomplauncher.json)
+    setup,   // the catalog's setup program (boot.setup)
+};
+
+// The step Play takes now: the release's prepare step until its done files
+// are there, then the game.
+PlayStep next_step(const Installed &installed);
+
+// Whether the release's prepare step has finished (or it has none).
+bool prepared(const Installed &installed);
+
+// The plan for a step, or false with *error saying what to fix.
+bool make_plan(const Installed &installed, const Game &game, PlayStep step, PlayPlan *out, std::string *error);
 
 // The recomp's setup program in the install (boot.setup), relative to the
 // folder, or empty when it has none the runner can start (a .bat or .cmd
 // starts other programs, which the console's Wine doesn't).
 std::string setup_program(const Installed &installed, const Game &game);
-
-// The profile that runs the setup program, as "<id>-setup".
-bool make_setup_profile(const Installed &installed, const Game &game, wine::Profile *out, std::string *error);
 
 // Copies the template prefix into place the first time (Windows for the
 // recomps); a no-op when the prefix is already there.

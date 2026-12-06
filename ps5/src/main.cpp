@@ -217,7 +217,8 @@ int main()
 
     // Developer requests come through the install folder, which a PC can write
     // over FTP: dev/request.txt holds one line, "<verb> <argument> <token>",
-    // honoured once per token. Verbs: open <id>, install <id>, play <id>, shot <name>.
+    // honoured once per token. Verbs: open <id>, install <id>, play <id>,
+    // gamefile <id>=<path>, shot <name>.
     const std::string request_path = install + "/dev/request.txt";
     const std::string dev_root = std::string(kDataRoot) + "/dev";
     std::string handled_token;
@@ -231,9 +232,9 @@ int main()
         if (!rl::files::read_file(request_path, &request, 256))
             return;
         char verb[16] = {};
-        char argument[96] = {};
+        char argument[200] = {};
         char token[64] = {};
-        if (std::sscanf(request.c_str(), "%15s %95s %63s", verb, argument, token) != 3 || handled_token == token)
+        if (std::sscanf(request.c_str(), "%15s %199s %63s", verb, argument, token) != 3 || handled_token == token)
             return;
         handled_token = token;
         // Once only, across launches too.
@@ -244,6 +245,29 @@ int main()
             ok = app.open_by_id(argument);
         else if (what == "play")
             ok = app.play_by_id(argument);
+        else if (what == "program")
+        {
+            // program <id>=<path in the game's folder>
+            const std::string pair = argument;
+            const std::size_t equals = pair.find('=');
+            ok = equals != std::string::npos && app.program_by_id(pair.substr(0, equals), pair.substr(equals + 1));
+        }
+        else if (what == "options")
+        {
+            // options <id>=<launch options, + for each space>
+            std::string pair = argument;
+            for (char &c : pair)
+                c = c == '+' ? ' ' : c;
+            const std::size_t equals = pair.find('=');
+            ok = equals != std::string::npos && app.options_by_id(pair.substr(0, equals), pair.substr(equals + 1));
+        }
+        else if (what == "gamefile")
+        {
+            // gamefile <id>=<console path>: the path may not hold a space.
+            const std::string pair = argument;
+            const std::size_t equals = pair.find('=');
+            ok = equals != std::string::npos && app.game_file_by_id(pair.substr(0, equals), pair.substr(equals + 1));
+        }
         else if (what == "install")
             ok = app.install_by_id(argument);
         else if (what == "shot")

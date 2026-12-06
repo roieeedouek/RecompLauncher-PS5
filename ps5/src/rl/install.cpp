@@ -6,6 +6,7 @@
 #include "rl/files.hpp"
 #include "rl/http.hpp"
 #include "rl/json.hpp"
+#include "rl/manifest.hpp"
 #include "rl/sha256.hpp"
 #include "rl/zip.hpp"
 
@@ -73,6 +74,8 @@ std::string marker_json(const Installed &installed)
     out += "  \"game_files\": " + files + ",\n";
     out += "  \"game_path\": " + json::quote(installed.game_path) + ",\n";
     out += "  \"launch_options\": " + json::quote(installed.launch_options) + ",\n";
+    out += std::string("  \"prepared\": ") + (installed.prepared ? "true" : "false") + ",\n";
+    out += "  \"program_choice\": " + json::quote(installed.program_choice) + ",\n";
     out += "  \"installed\": " + installed_at + "\n}\n";
     return out;
 }
@@ -97,6 +100,8 @@ bool read_marker(const std::string &folder, Installed *out)
         out->game_files.emplace_back(file.str());
     out->game_path = value["game_path"].str();
     out->launch_options = value["launch_options"].str();
+    out->prepared = value["prepared"].boolean();
+    out->program_choice = value["program_choice"].str();
     out->folder = folder;
     return true;
 }
@@ -370,6 +375,8 @@ bool install(const Game &game, const Places &places, const Report &report, const
     {
         installed.game_path = before.game_path;
         installed.launch_options = before.launch_options;
+        installed.prepared = before.prepared;
+        installed.program_choice = before.program_choice;
         keep_written_files(target, game_folder);
         installed.game_files = before.game_files;
     }
@@ -409,7 +416,9 @@ bool set_game_file(const Installed &installed, const Game &game, const std::stri
                    const std::atomic<bool> &cancel, std::string *error)
 {
     Installed updated = installed;
-    if (game.files_how == "flag" || game.files_how == "env")
+    Manifest manifest;
+    const bool by_path = read_manifest(installed.folder, &manifest) && !manifest.inputs.empty();
+    if (by_path || game.files_how == "flag" || game.files_how == "env")
     {
         // The recomp reads the copy where it is: only its path is kept.
         updated.game_path = source;
@@ -454,6 +463,35 @@ bool set_game_file(const Installed &installed, const Game &game, const std::stri
     return true;
 }
 
+bool set_program_choice(const Installed &installed, const std::string &program, std::string *error)
+{
+    if (!program.empty() && !files::is_file(files::join(installed.folder, program)))
+    {
+        *error = program + " isn't in the game's folder.";
+        return false;
+    }
+    Installed updated = installed;
+    updated.program_choice = program;
+    if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
+    {
+        *error = "The choice couldn't be saved.";
+        return false;
+    }
+    return true;
+}
+
+bool mark_prepared(const Installed &installed, std::string *error)
+{
+    Installed updated = installed;
+    updated.prepared = true;
+    if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
+    {
+        *error = "Can't record that the setup step ran.";
+        return false;
+    }
+    return true;
+}
+
 bool set_launch_options(const Installed &installed, const std::string &text, std::string *error)
 {
     Installed updated = installed;
@@ -478,6 +516,17 @@ bool remove(const Installed &installed, std::string *error)
 
 bool needs_game_file(const Installed &installed, const Game &game)
 {
+    // The release's own file names what it needs: here its copy, "game".
+    Manifest manifest;
+    if (read_manifest(installed.folder, &manifest) && !manifest.inputs.empty())
+    {
+        for (const ManifestInput &input : manifest.inputs)
+        {
+            if (input.id == "game" && !input.optional)
+                return installed.game_path.empty();
+        }
+        return false;
+    }
     if (game.files_how == "flag" || game.files_how == "env")
         return installed.game_path.empty();
     if (game.files_how == "folder")

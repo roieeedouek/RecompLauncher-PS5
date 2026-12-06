@@ -145,6 +145,11 @@ App::App(const ui::Fonts &fonts, Service &service, Textures textures, std::strin
     files_list_.style.row_height = 64.0f;
     files_list_.set_bounds({360, 220, 1200, 700});
 
+    program_list_.style.theme = theme_;
+    program_list_.style.panel = true;
+    program_list_.style.row_height = 64.0f;
+    program_list_.set_bounds({460, 220, 1000, 700});
+
     menu_list_.style.theme = theme_;
     menu_list_.style.panel = true;
     menu_list_.set_bounds({660, 380, 600, 260});
@@ -218,6 +223,28 @@ bool App::play_by_id(const std::string &id)
         return false;
     run_action(GameAction::play);
     return true;
+}
+
+bool App::game_file_by_id(const std::string &id, const std::string &path)
+{
+    if (!open_by_id(id) || installed_copy(id) == nullptr)
+        return false;
+    pick_game_file(path);
+    return true;
+}
+
+bool App::program_by_id(const std::string &id, const std::string &program)
+{
+    const Installed *copy = installed_copy(id);
+    if (copy == nullptr)
+        return false;
+    return service_.set_program_choice(*copy, program);
+}
+
+bool App::options_by_id(const std::string &id, const std::string &text)
+{
+    const Installed *copy = installed_copy(id);
+    return copy != nullptr && service_.set_launch_options(*copy, text);
 }
 
 bool App::take_play_request(std::string *profile_id)
@@ -426,6 +453,9 @@ void App::update(const InputFrame &input, float dt)
     case Overlay::options:
         update_options(input);
         break;
+    case Overlay::program:
+        update_program(input);
+        break;
     }
     tabs_.update(dt);
     grid_.update(dt);
@@ -535,7 +565,9 @@ void App::rebuild_actions()
         add(GameAction::setup, setup);
     }
     const std::string &how = open_game_->files_how;
-    if (how == "folder" || how == "flag" || how == "env")
+    Manifest manifest;
+    const bool release_inputs = read_manifest(copy->folder, &manifest) && !manifest.inputs.empty();
+    if (release_inputs || how == "folder" || how == "flag" || how == "env")
     {
         ui::ListItem file = row("Your game file");
         file.value = needs_game_file(*copy, *open_game_) ? "Needed"
@@ -545,6 +577,11 @@ void App::rebuild_actions()
         file.disabled = busy;
         add(GameAction::game_file, file);
     }
+    ui::ListItem program = row("Program");
+    program.value = copy->program_choice.empty() ? "As the release says" : files::base_name(copy->program_choice);
+    program.chevron = true;
+    program.disabled = busy;
+    add(GameAction::program, program);
     ui::ListItem options = row("Launch options");
     options.value = copy->launch_options.empty() ? "None" : copy->launch_options;
     options.chevron = true;
@@ -581,6 +618,26 @@ void App::run_action(GameAction action)
         if (!service_.install(*open_game_))
             toasts_.push(ui::StatusKind::warning, "Busy", "Another install is running. It goes on after.");
         break;
+    case GameAction::program:
+    {
+        if (copy == nullptr)
+            break;
+        overlay_ = Overlay::program;
+        program_paths_ = {std::string()};
+        std::vector<ui::ListItem> items = {row("As the release says")};
+        for (const std::string &path : programs_in(copy->folder))
+        {
+            ui::ListItem item = row(files::base_name(path));
+            item.subtitle = path;
+            items.push_back(item);
+            program_paths_.push_back(path);
+        }
+        program_list_.set_items(std::move(items));
+        program_list_.set_focus(0, true);
+        program_list_.enter();
+        feedback_.play(hui::audio::Cue::modal_open);
+        return;
+    }
     case GameAction::options:
         overlay_ = Overlay::options;
         options_text_ = copy != nullptr ? copy->launch_options : std::string();
@@ -742,6 +799,25 @@ void App::update_files(const InputFrame &input)
     pick_game_file(files_paths_[focus]);
 }
 
+void App::update_program(const InputFrame &input)
+{
+    const ui::Event event = program_list_.handle(input, feedback_);
+    if (event == ui::Event::cancelled)
+    {
+        overlay_ = Overlay::game;
+        return;
+    }
+    if (event != ui::Event::activated)
+        return;
+    const std::size_t focus = static_cast<std::size_t>(program_list_.focus());
+    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
+    overlay_ = Overlay::game;
+    if (copy == nullptr || focus >= program_paths_.size())
+        return;
+    if (!service_.set_program_choice(*copy, program_paths_[focus]))
+        toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
+}
+
 void App::update_options(const InputFrame &input)
 {
     const ui::Event event = keyboard_.handle(input, feedback_);
@@ -818,7 +894,8 @@ void App::draw(Frame &frame)
     draw_home(frame, scene);
     ui::Canvas over{frame.overlay, fonts_, frame.glass_texture, time_};
     const bool over_game = overlay_ == Overlay::game || overlay_ == Overlay::files ||
-                           overlay_ == Overlay::confirm_remove || overlay_ == Overlay::options;
+                           overlay_ == Overlay::confirm_remove || overlay_ == Overlay::options ||
+                           overlay_ == Overlay::program;
     if (over_game)
         draw_game(frame, over);
     if (overlay_ == Overlay::files)
@@ -827,6 +904,13 @@ void App::draw(Frame &frame)
         draw_search(over);
     if (overlay_ == Overlay::options)
         draw_options(over);
+    if (overlay_ == Overlay::program)
+    {
+        frame.overlay.rounded_rect({0, 0, 1920, 1080}, 0, Color::rgb(0x000000, 0.55f));
+        ui::Painter paint(frame.overlay, fonts_, theme_, frame.glass_texture);
+        paint.heading("Which program Play starts", 460, 170, 36);
+        program_list_.draw(over);
+    }
     if (overlay_ == Overlay::menu)
     {
         ui::Painter paint(frame.overlay, fonts_, theme_, frame.glass_texture);
@@ -1011,10 +1095,13 @@ void App::draw_game(Frame &frame, ui::Canvas &canvas)
     }
     else if (copy != nullptr)
     {
-        const std::string status = needs_game_file(*copy, game)
-                                       ? "Installed. Add your game file, then press Play."
-                                       : "Ready to play. It runs in Windows on this PS5 (prospero-win). "
-                                         "Hold Options and Create for 3 s to close it.";
+        std::string status = "Ready to play. It runs in Windows on this PS5 (prospero-win). "
+                             "Hold Options and Create for 3 s to close it.";
+        if (needs_game_file(*copy, game))
+            status = "Installed. Add your game file, then press Play.";
+        else if (!prepared(*copy) && copy->program_choice.empty())
+            status = "Play sets the game up first (its own step: your game's files, then its shaders). "
+                     "Press Play again when it's back.";
         ui::paragraph(list, fonts_.regular, status, 1250, status_y, 22, 580, 30, theme_.text, 4);
         if (!copy->program.empty())
             paint.body("Program: " + copy->program, 1250, status_y + 130, 20, theme_.text_muted);
