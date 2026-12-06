@@ -325,6 +325,8 @@ std::string profile_text(const Profile &profile, std::string *error)
     out += "\n[input]\n";
     // The DualSense is the game's XInput controller 0, the way recomps read it.
     out += "mode = xinput\n";
+    if (profile.pad_pointer)
+        out += "mouse = right_stick\ntouchpad = mouse_left\n";
     if (!profile.env.empty())
         out += "\n[debug]\n";
     for (const auto &variable : profile.env)

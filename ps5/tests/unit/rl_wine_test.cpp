@@ -98,6 +98,22 @@ TEST(RlWine, ThreadSchedulingIsARuntimeRow)
     EXPECT_NE(text.find("\n[runtime]\nthread_scheduling = true\n"), std::string::npos);
 }
 
+TEST(RlWine, PadPointerMovesThePointerAndKeepsTheController)
+{
+    rl::wine::Profile profile = zelda();
+    profile.pad_pointer = true;
+    std::string error;
+    const std::string text = rl::wine::profile_text(profile, &error);
+    EXPECT_NE(text.find("[input]\nmode = xinput\nmouse = right_stick\ntouchpad = mouse_left\n"), std::string::npos);
+}
+
+TEST(RlWine, NoPointerRowsWithoutPadPointer)
+{
+    std::string error;
+    const std::string text = rl::wine::profile_text(zelda(), &error);
+    EXPECT_EQ(text.find("mouse ="), std::string::npos);
+}
+
 TEST(RlWine, ProfileRefusesALineBreak)
 {
     rl::wine::Profile profile = zelda();

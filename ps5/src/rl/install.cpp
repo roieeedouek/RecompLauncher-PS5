@@ -76,6 +76,7 @@ std::string marker_json(const Installed &installed)
     out += std::string("  \"prepared\": ") + (installed.prepared ? "true" : "false") + ",\n";
     out += "  \"program_choice\": " + json::quote(installed.program_choice) + ",\n";
     out += std::string("  \"share_cpu\": ") + (installed.share_cpu ? "true" : "false") + ",\n";
+    out += std::string("  \"pad_pointer\": ") + (installed.pad_pointer ? "true" : "false") + ",\n";
     out += "  \"installed\": " + std::to_string(static_cast<long long>(installed.installed_at)) + "\n}\n";
     return out;
 }
@@ -103,6 +104,7 @@ bool read_marker(const std::string &folder, Installed *out)
     out->prepared = value["prepared"].boolean();
     out->program_choice = value["program_choice"].str();
     out->share_cpu = value["share_cpu"].boolean();
+    out->pad_pointer = value["pad_pointer"].boolean();
     out->installed_at = static_cast<std::int64_t>(value["installed"].num());
     out->folder = folder;
     return true;
@@ -381,6 +383,7 @@ bool install(const Game &game, const Places &places, const Report &report, const
         installed.prepared = before.prepared;
         installed.program_choice = before.program_choice;
         installed.share_cpu = before.share_cpu;
+        installed.pad_pointer = before.pad_pointer;
         keep_written_files(target, game_folder);
         installed.game_files = before.game_files;
     }
@@ -488,6 +491,18 @@ bool set_share_cpu(const Installed &installed, bool on, std::string *error)
 {
     Installed updated = installed;
     updated.share_cpu = on;
+    if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
+    {
+        *error = "The choice couldn't be saved.";
+        return false;
+    }
+    return true;
+}
+
+bool set_pad_pointer(const Installed &installed, bool on, std::string *error)
+{
+    Installed updated = installed;
+    updated.pad_pointer = on;
     if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
     {
         *error = "The choice couldn't be saved.";

@@ -268,6 +268,13 @@ int main()
             const std::size_t equals = pair.find('=');
             ok = equals != std::string::npos && app.share_cpu_by_id(pair.substr(0, equals), pair.substr(equals + 1) == "on");
         }
+        else if (what == "padmouse")
+        {
+            // padmouse <id>=on|off
+            const std::string pair = argument;
+            const std::size_t equals = pair.find('=');
+            ok = equals != std::string::npos && app.pad_pointer_by_id(pair.substr(0, equals), pair.substr(equals + 1) == "on");
+        }
         else if (what == "gamefile")
         {
             // gamefile <id>=<console path>: the path may not hold a space.

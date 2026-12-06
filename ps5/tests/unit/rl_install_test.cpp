@@ -113,6 +113,19 @@ TEST(RlInstall, SavingASettingKeepsTheInstallDate)
     EXPECT_EQ(after.installed_at, 1700000000);
 }
 
+TEST(RlInstall, PadPointerIsSavedWithTheGame)
+{
+    TempDir dir;
+    rl::Places places;
+    places.games_root = dir.path() + "/Games";
+    write_marker(dir.path() + "/Games/Zelda", "zelda64recomp", "1.2.2");
+    const rl::Installed before = rl::scan(places).at(0);
+    EXPECT_FALSE(before.pad_pointer);
+    std::string error;
+    ASSERT_TRUE(rl::set_pad_pointer(before, true, &error)) << error;
+    EXPECT_TRUE(rl::scan(places).at(0).pad_pointer);
+}
+
 TEST(RlInstall, CopiesAGameFileIntoItsFolder)
 {
     TempDir dir;

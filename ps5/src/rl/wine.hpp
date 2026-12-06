@@ -66,6 +66,11 @@ struct Profile
     // Without it a thread that spins while it waits can keep a core to itself
     // and starve the console's own programs (Earthworm Jim HD froze the PS5).
     bool thread_scheduling = false;
+    // [input] mouse = right_stick, touchpad = mouse_left: the pad also moves
+    // the Windows pointer, for a game that asks for its files in a Windows
+    // dialog (N64Recomp games pick their ROM that way). The game keeps its
+    // XInput controller.
+    bool pad_pointer = false;
     // Launch options' variables the runner passes on (only the names it
     // allows, see allowed_env_name); at most five.
     std::vector<std::pair<std::string, std::string>> env;

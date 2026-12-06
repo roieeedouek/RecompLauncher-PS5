@@ -95,6 +95,7 @@ class Service
     bool set_launch_options(const Installed &installed, const std::string &text);
     bool set_program_choice(const Installed &installed, const std::string &program);
     bool set_share_cpu(const Installed &installed, bool on);
+    bool set_pad_pointer(const Installed &installed, bool on);
     bool remove(const Installed &installed);
     // Gets the game ready for the runner: Windows the first time, then its
     // profile. When it worked, take_play() gives the profile id to start.

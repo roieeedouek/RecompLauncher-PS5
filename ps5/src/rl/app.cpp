@@ -247,6 +247,12 @@ bool App::options_by_id(const std::string &id, const std::string &text)
     return copy != nullptr && service_.set_launch_options(*copy, text);
 }
 
+bool App::pad_pointer_by_id(const std::string &id, bool on)
+{
+    const Installed *copy = installed_copy(id);
+    return copy != nullptr && service_.set_pad_pointer(*copy, on);
+}
+
 bool App::share_cpu_by_id(const std::string &id, bool on)
 {
     const Installed *copy = installed_copy(id);
@@ -593,6 +599,11 @@ void App::rebuild_actions()
     share.value = copy->share_cpu ? "On" : "Off";
     share.disabled = busy;
     add(GameAction::share_cpu, share);
+    ui::ListItem pointer = row("Pad as mouse");
+    pointer.subtitle = "For a Windows dialog: right stick moves the pointer, touchpad click clicks";
+    pointer.value = copy->pad_pointer ? "On" : "Off";
+    pointer.disabled = busy;
+    add(GameAction::pad_pointer, pointer);
     ui::ListItem options = row("Launch options");
     options.value = copy->launch_options.empty() ? "None" : copy->launch_options;
     options.chevron = true;
@@ -651,6 +662,10 @@ void App::run_action(GameAction action)
     }
     case GameAction::share_cpu:
         if (copy != nullptr && !service_.set_share_cpu(*copy, !copy->share_cpu))
+            toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
+        break;
+    case GameAction::pad_pointer:
+        if (copy != nullptr && !service_.set_pad_pointer(*copy, !copy->pad_pointer))
             toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
         break;
     case GameAction::options:

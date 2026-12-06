@@ -65,6 +65,8 @@ struct Installed
     std::string program_choice;
     // The runner's thread scheduling for this game (Share the CPU).
     bool share_cpu = false;
+    // The pad also drives the Windows pointer (Pad as mouse).
+    bool pad_pointer = false;
     // When this version was installed (Unix seconds). Saving a setting keeps it.
     std::int64_t installed_at = 0;
 };
@@ -117,6 +119,9 @@ bool set_program_choice(const Installed &installed, const std::string &program, 
 
 // Saves the game's Share the CPU choice.
 bool set_share_cpu(const Installed &installed, bool on, std::string *error);
+
+// Saves the game's Pad as mouse choice.
+bool set_pad_pointer(const Installed &installed, bool on, std::string *error);
 
 // Records that the release's prepare step ran.
 bool mark_prepared(const Installed &installed, std::string *error);

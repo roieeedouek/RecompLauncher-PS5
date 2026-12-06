@@ -347,6 +347,19 @@ bool Service::set_share_cpu(const Installed &installed, bool on)
                      });
 }
 
+bool Service::set_pad_pointer(const Installed &installed, bool on)
+{
+    return start_job(JobState::Kind::options, installed.id,
+                     [installed, on](std::string *error)
+                     {
+                         if (!rl::set_pad_pointer(installed, on, error))
+                             return false;
+                         *error = on ? "The right stick moves the pointer; a touchpad click clicks."
+                                     : "The pad is only the game's controller.";
+                         return true;
+                     });
+}
+
 bool Service::play(const Installed &installed, const Game &game, bool setup)
 {
     return start_job(JobState::Kind::play, installed.id,
