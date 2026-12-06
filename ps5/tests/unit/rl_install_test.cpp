@@ -96,6 +96,23 @@ TEST(RlInstall, ScanReadsWhatThePlayerSetUp)
     EXPECT_EQ(copy->game_files, std::vector<std::string>{"rom.z64"});
 }
 
+TEST(RlInstall, SavingASettingKeepsTheInstallDate)
+{
+    TempDir dir;
+    rl::Places places;
+    places.games_root = dir.path() + "/Games";
+    const std::string folder = dir.path() + "/Games/Zelda";
+    ASSERT_TRUE(rl::files::make_dirs(folder));
+    const std::string json = "{\"id\": \"zelda64recomp\", \"installed\": 1700000000}";
+    ASSERT_TRUE(rl::files::write_atomic(folder + "/.recomplauncher.json", json));
+    const rl::Installed before = rl::scan(places).at(0);
+    std::string error;
+    ASSERT_TRUE(rl::set_share_cpu(before, true, &error)) << error;
+    const rl::Installed after = rl::scan(places).at(0);
+    EXPECT_TRUE(after.share_cpu);
+    EXPECT_EQ(after.installed_at, 1700000000);
+}
+
 TEST(RlInstall, CopiesAGameFileIntoItsFolder)
 {
     TempDir dir;

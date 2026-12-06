@@ -65,6 +65,8 @@ struct Installed
     std::string program_choice;
     // The runner's thread scheduling for this game (Share the CPU).
     bool share_cpu = false;
+    // When this version was installed (Unix seconds). Saving a setting keeps it.
+    std::int64_t installed_at = 0;
 };
 
 // Every game folder with our marker in the games root.

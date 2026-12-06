@@ -63,7 +63,6 @@ std::string marker_json(const Installed &installed)
         files += json::quote(installed.game_files[i]);
     }
     files += "]";
-    const std::string installed_at = std::to_string(static_cast<long long>(std::time(nullptr)));
     std::string out = "{\n  \"format\": 1,\n";
     out += "  \"id\": " + json::quote(installed.id) + ",\n";
     out += "  \"name\": " + json::quote(installed.name) + ",\n";
@@ -77,7 +76,7 @@ std::string marker_json(const Installed &installed)
     out += std::string("  \"prepared\": ") + (installed.prepared ? "true" : "false") + ",\n";
     out += "  \"program_choice\": " + json::quote(installed.program_choice) + ",\n";
     out += std::string("  \"share_cpu\": ") + (installed.share_cpu ? "true" : "false") + ",\n";
-    out += "  \"installed\": " + installed_at + "\n}\n";
+    out += "  \"installed\": " + std::to_string(static_cast<long long>(installed.installed_at)) + "\n}\n";
     return out;
 }
 
@@ -104,6 +103,7 @@ bool read_marker(const std::string &folder, Installed *out)
     out->prepared = value["prepared"].boolean();
     out->program_choice = value["program_choice"].str();
     out->share_cpu = value["share_cpu"].boolean();
+    out->installed_at = static_cast<std::int64_t>(value["installed"].num());
     out->folder = folder;
     return true;
 }
@@ -369,6 +369,7 @@ bool install(const Game &game, const Places &places, const Report &report, const
     installed.tag = file.tag;
     installed.file = file.name;
     installed.program = choose_program(programs, game);
+    installed.installed_at = static_cast<std::int64_t>(std::time(nullptr));
     // An update keeps what the player set up, and what the recomp wrote
     // beside itself that the release doesn't replace (its saves).
     Installed before;
