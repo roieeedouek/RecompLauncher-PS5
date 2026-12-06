@@ -297,3 +297,25 @@ TEST(RlPlay, PrefixVariablesReplaceTheLastGamesOnes)
 }
 
 } // namespace
+
+TEST(RlPlay, TheOlderGameBlockReadsAsTheGameInput)
+{
+    rl::Manifest manifest;
+    std::string error;
+    const char *text = R"({"game": {"kind": "folder", "label": "Your dump folder."}})";
+    ASSERT_TRUE(rl::parse_manifest(text, &manifest, &error)) << error;
+    ASSERT_EQ(manifest.inputs.size(), 1u);
+    EXPECT_EQ(manifest.inputs[0].id, "game");
+    EXPECT_TRUE(manifest.inputs[0].folders);
+    EXPECT_FALSE(manifest.inputs[0].files);
+}
+
+TEST(RlPlay, GameFillsInAsThePlayersCopy)
+{
+    rl::PathContext context;
+    context.inputs.emplace_back("game", "Z:\\data\\dump");
+    std::string out;
+    std::string error;
+    ASSERT_TRUE(rl::expand_paths("--game={game}", context, &out, &error)) << error;
+    EXPECT_EQ(out, "--game=Z:\\data\\dump");
+}

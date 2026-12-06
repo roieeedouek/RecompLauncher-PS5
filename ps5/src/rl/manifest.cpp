@@ -7,6 +7,8 @@
 #include "rl/files.hpp"
 #include "rl/json.hpp"
 
+#include <algorithm>
+
 namespace rl
 {
 
@@ -126,6 +128,22 @@ bool parse_manifest(std::string_view text, Manifest *out, std::string *error)
         }
         out->inputs.push_back(input);
     }
+    // A file from before inputs writes the copy as "game" (kind, label): it
+    // still reads, as the input "game", as it does on the desktop until
+    // RecompLauncher 1.0 (docs/DEVELOPERS.md).
+    const json::Value &old_copy = root["game"];
+    const bool has_game_input =
+        std::any_of(out->inputs.begin(), out->inputs.end(), [](const ManifestInput &input) { return input.id == "game"; });
+    if (old_copy.is_object() && !has_game_input)
+    {
+        ManifestInput input;
+        input.id = "game";
+        input.label = old_copy["label"].str();
+        const std::string_view kind = old_copy["kind"].str();
+        input.folders = kind == "folder" || kind == "iso_or_folder";
+        input.files = kind != "folder";
+        out->inputs.push_back(input);
+    }
     out->prepare = program_of(root["prepare"]);
     out->start = program_of(root["start"]);
     for (const json::Value &item : root["config"].items())
@@ -179,9 +197,11 @@ bool expand_paths(std::string_view text, const PathContext &context, std::string
             out->append(context.data);
             continue;
         }
-        if (name.substr(0, 6) == "input:")
+        // {game} is the older name for {input:game}, the player's copy.
+        const bool copy = name == "game";
+        if (copy || name.substr(0, 6) == "input:")
         {
-            const std::string_view id = name.substr(6);
+            const std::string_view id = copy ? std::string_view("game") : name.substr(6);
             bool found = false;
             for (const auto &input : context.inputs)
             {
