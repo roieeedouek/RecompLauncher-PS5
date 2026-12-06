@@ -69,6 +69,13 @@ PlayStep next_step(const Installed &installed);
 bool prepared(const Installed &installed);
 
 // The plan for a step, or false with *error saying what to fix.
+// The release's settings and the choice each is on, for the game page; empty
+// when its release has no recomplauncher.json.
+std::vector<SettingState> game_settings(const Installed &installed, Manifest *manifest);
+// Puts a setting on a choice: written into its file, or remembered for the
+// command line. On success *message says what changed.
+bool choose_setting(const Installed &installed, const std::string &setting_id, int choice, std::string *message);
+
 bool make_plan(const Installed &installed, const Game &game, PlayStep step, PlayPlan *out, std::string *error);
 
 // The recomp's setup program in the install (boot.setup), relative to the

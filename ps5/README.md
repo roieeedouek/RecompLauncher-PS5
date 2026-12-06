@@ -34,6 +34,10 @@ this app is for the PC recomps.
   press Square to use a whole folder (an extracted disc). From a USB drive or `/data`.
 - **Launch options,** typed on the on-screen keyboard, read the way Steam reads them:
   `--fullscreen`, or `DXVK_HUD=fps %command% --fullscreen`.
+- **Settings,** the game's own options its release lists in `recomplauncher.json` (`settings`):
+  left and right change one. A choice is written into the game's TOML or INI settings file
+  (`config`), or, for `"in": "args"`, added to the command line on Play. Sliders, key bindings
+  and JSON settings files aren't shown yet.
 - **Run its setup:** a recomp whose release has its own setup program (`boot.setup`, an `.exe`
   that builds the game from your copy or compiles its shaders) runs it in the runner first.
 - **Play:** the first time, the app copies its Windows (a template prefix) into place; then each
@@ -85,6 +89,7 @@ ps5-opengl), vendored here at `635d165` without its demo designs, on the
 | `catalog.*` | Reads pc-catalog.json in place, one app at a time (the app has a 128 MiB heap); picks a release's Windows file with the desktop's wildcard rule |
 | `install.*` | Staging on the same drive, unpacking, program choice, the marker file, one rename into C:\\Games; your game file and launch options |
 | `play.*`, `wine.*` | Launch options, the runner's profile (checked against prospero-win's parser), the template prefix's first copy |
+| `game_settings.*`, `settings_file.*` | A release's settings: the choice shown, writing it into the game's file line by line (the desktop's rules), the command-line picks |
 | `zip.*`, `sha256.*` | Unpacking (stored, deflate, Zip64, CRC-checked, no paths outside the target) and checking downloads |
 | `http.*` | libcurl with OpenSSL from PacBrew: the console's own HTTPS stops working once the app has `/data` |
 | `service.*` | Worker threads with 1 MiB stacks for the network and the disk; the frame never waits |

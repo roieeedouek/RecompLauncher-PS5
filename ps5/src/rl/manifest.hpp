@@ -38,11 +38,52 @@ struct ManifestProgram
     bool present = false;
 };
 
+using KeyValues = std::vector<std::pair<std::string, std::string>>;
+
+// A settings file the game reads (config): where it is, the first place
+// whose "if" path exists, or that has none.
+struct ManifestPlace
+{
+    std::string path;
+    std::string only_if;
+};
+
+struct ManifestConfig
+{
+    std::string id = "main";
+    std::string format; // "toml" or "ini" (the PS5 doesn't edit "json" files yet)
+    std::vector<ManifestPlace> file;
+};
+
+struct ManifestChoice
+{
+    std::string label;
+    KeyValues set;                 // the keys it writes, for a setting in a file
+    std::vector<std::string> args; // for a setting on the command line
+};
+
+// A row the player changes (settings). Sliders and key bindings aren't read
+// yet: a setting made of those isn't listed.
+struct ManifestSetting
+{
+    std::string id;
+    std::string label;
+    std::string help;
+    std::string target = "main"; // "in": a config id, or "args"
+    std::string group;
+    bool advanced = false;
+    std::vector<ManifestChoice> choices;
+    KeyValues defaults; // the game's own values for keys its file doesn't have yet
+    KeyValues when;     // greyed out unless these keys have these values
+};
+
 struct Manifest
 {
     std::vector<ManifestInput> inputs;
     ManifestProgram prepare;
     ManifestProgram start;
+    std::vector<ManifestConfig> config;
+    std::vector<ManifestSetting> settings;
 };
 
 // Reads <install>/recomplauncher.json; false when the release has none or it

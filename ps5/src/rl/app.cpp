@@ -107,6 +107,10 @@ std::vector<std::string> drive_roots()
     return out;
 }
 
+// settings_rows_ entries that aren't a setting.
+constexpr int kHeaderRow = -1;
+constexpr int kAdvancedRow = -2;
+
 ui::ListItem row(std::string title)
 {
     ui::ListItem item;
@@ -149,6 +153,10 @@ App::App(const ui::Fonts &fonts, Service &service, Textures textures, std::strin
     program_list_.style.panel = true;
     program_list_.style.row_height = 64.0f;
     program_list_.set_bounds({460, 220, 1000, 700});
+
+    settings_list_.style.theme = theme_;
+    settings_list_.style.panel = true;
+    settings_list_.set_bounds({360, 220, 1200, 760});
 
     menu_list_.style.theme = theme_;
     menu_list_.style.panel = true;
@@ -253,6 +261,12 @@ bool App::pad_pointer_by_id(const std::string &id, bool on)
     return copy != nullptr && service_.set_pad_pointer(*copy, on);
 }
 
+bool App::setting_by_id(const std::string &id, const std::string &setting_id, int choice)
+{
+    const Installed *copy = installed_copy(id);
+    return copy != nullptr && service_.set_setting(*copy, setting_id, choice);
+}
+
 bool App::share_cpu_by_id(const std::string &id, bool on)
 {
     const Installed *copy = installed_copy(id);
@@ -298,6 +312,8 @@ void App::sync_service()
             rebuild_view();
         if (overlay_ == Overlay::game)
             rebuild_actions();
+        if (overlay_ == Overlay::settings)
+            rebuild_settings();
     }
     std::string ready;
     if (service_.take_play(&ready))
@@ -315,6 +331,9 @@ void App::sync_service()
         feedback_.play(job_.ok ? hui::audio::Cue::complete : hui::audio::Cue::error);
         if (overlay_ == Overlay::game)
             rebuild_actions();
+        // A setting just saved: show what its file says now.
+        if (overlay_ == Overlay::settings)
+            rebuild_settings();
     }
 }
 
@@ -468,12 +487,16 @@ void App::update(const InputFrame &input, float dt)
     case Overlay::program:
         update_program(input);
         break;
+    case Overlay::settings:
+        update_settings(input);
+        break;
     }
     tabs_.update(dt);
     grid_.update(dt);
     action_list_.update(dt);
     files_list_.update(dt);
     menu_list_.update(dt);
+    settings_list_.update(dt);
     keyboard_.update(dt);
     dialog_.update(dt);
     toasts_.update(dt, feedback_);
@@ -589,6 +612,17 @@ void App::rebuild_actions()
         file.disabled = busy;
         add(GameAction::game_file, file);
     }
+    const std::vector<SettingState> states = game_settings(*copy, &manifest);
+    const auto editable = std::count_if(states.begin(), states.end(), [](const SettingState &state) { return state.editable; });
+    if (editable > 0)
+    {
+        ui::ListItem settings = row("Settings");
+        settings.subtitle = "The game's own options, from its release";
+        settings.value = std::to_string(editable);
+        settings.chevron = true;
+        settings.disabled = busy;
+        add(GameAction::settings, settings);
+    }
     ui::ListItem program = row("Program");
     program.value = copy->program_choice.empty() ? "As the release says" : files::base_name(copy->program_choice);
     program.chevron = true;
@@ -660,6 +694,9 @@ void App::run_action(GameAction action)
         feedback_.play(hui::audio::Cue::modal_open);
         return;
     }
+    case GameAction::settings:
+        open_settings();
+        return;
     case GameAction::share_cpu:
         if (copy != nullptr && !service_.set_share_cpu(*copy, !copy->share_cpu))
             toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
@@ -848,6 +885,118 @@ void App::update_program(const InputFrame &input)
         toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
 }
 
+void App::open_settings()
+{
+    overlay_ = Overlay::settings;
+    rebuild_settings();
+    settings_list_.set_focus(0, true);
+    settings_list_.enter();
+    feedback_.play(hui::audio::Cue::modal_open);
+}
+
+// The rows: a setting per row, with a heading where its group changes, and
+// Show Advanced Options at the end when some are hidden behind it.
+void App::rebuild_settings()
+{
+    settings_rows_.clear();
+    settings_states_.clear();
+    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
+    if (copy == nullptr)
+        return;
+    settings_states_ = game_settings(*copy, &settings_manifest_);
+    std::vector<ui::ListItem> items;
+    std::string group;
+    bool any_advanced = false;
+    for (std::size_t i = 0; i < settings_states_.size(); ++i)
+    {
+        const ManifestSetting &setting = settings_manifest_.settings[i];
+        const SettingState &state = settings_states_[i];
+        if (!state.editable)
+            continue;
+        any_advanced = any_advanced || setting.advanced;
+        if (setting.advanced && !show_advanced_)
+            continue;
+        if (!setting.group.empty() && setting.group != group)
+        {
+            ui::ListItem heading;
+            heading.title = setting.group;
+            heading.header = true;
+            items.push_back(heading);
+            settings_rows_.push_back(kHeaderRow);
+        }
+        group = setting.group;
+        ui::ListItem item = row(setting.label);
+        item.subtitle = setting.help;
+        item.value = setting.choices[static_cast<std::size_t>(state.choice)].label;
+        item.disabled = !state.applies;
+        items.push_back(item);
+        settings_rows_.push_back(static_cast<int>(i));
+    }
+    if (any_advanced)
+    {
+        items.push_back(row(show_advanced_ ? "Hide advanced options" : "Show advanced options"));
+        settings_rows_.push_back(kAdvancedRow);
+    }
+    const int focus = settings_list_.focus();
+    const int last = static_cast<int>(settings_rows_.size()) - 1;
+    settings_list_.set_items(std::move(items));
+    settings_list_.set_focus(focus > last ? last : focus, true);
+}
+
+void App::step_setting(int index, int direction)
+{
+    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
+    const int focus = settings_list_.focus();
+    const bool greyed = settings_list_.items()[static_cast<std::size_t>(focus)].disabled;
+    if (copy == nullptr || greyed || job_.running)
+    {
+        feedback_.play(hui::audio::Cue::error);
+        return;
+    }
+    const ManifestSetting &setting = settings_manifest_.settings[static_cast<std::size_t>(index)];
+    const int count = static_cast<int>(setting.choices.size());
+    const int next = (settings_states_[static_cast<std::size_t>(index)].choice + direction + count) % count;
+    if (!service_.set_setting(*copy, setting.id, next))
+    {
+        feedback_.play(hui::audio::Cue::error);
+        return;
+    }
+    // Shown at once; the row is read again from the file when the job ends.
+    settings_states_[static_cast<std::size_t>(index)].choice = next;
+    settings_list_.item(focus).value = setting.choices[static_cast<std::size_t>(next)].label;
+    feedback_.play(hui::audio::Cue::toggle);
+}
+
+void App::update_settings(const InputFrame &input)
+{
+    const int focus = settings_list_.focus();
+    const bool on_row = focus >= 0 && focus < static_cast<int>(settings_rows_.size());
+    const int row_kind = on_row ? settings_rows_[static_cast<std::size_t>(focus)] : kHeaderRow;
+    const bool sideways = input.nav == Direction::left || input.nav == Direction::right;
+    if (sideways && row_kind >= 0)
+    {
+        step_setting(row_kind, input.nav == Direction::right ? 1 : -1);
+        return;
+    }
+    const ui::Event event = settings_list_.handle(input, feedback_);
+    if (event == ui::Event::cancelled)
+    {
+        overlay_ = Overlay::game;
+        rebuild_actions();
+        return;
+    }
+    if (event != ui::Event::activated)
+        return;
+    if (row_kind == kAdvancedRow)
+    {
+        show_advanced_ = !show_advanced_;
+        rebuild_settings();
+        return;
+    }
+    if (row_kind >= 0)
+        step_setting(row_kind, 1);
+}
+
 void App::update_options(const InputFrame &input)
 {
     const ui::Event event = keyboard_.handle(input, feedback_);
@@ -925,7 +1074,7 @@ void App::draw(Frame &frame)
     ui::Canvas over{frame.overlay, fonts_, frame.glass_texture, time_};
     const bool over_game = overlay_ == Overlay::game || overlay_ == Overlay::files ||
                            overlay_ == Overlay::confirm_remove || overlay_ == Overlay::options ||
-                           overlay_ == Overlay::program;
+                           overlay_ == Overlay::program || overlay_ == Overlay::settings;
     if (over_game)
         draw_game(frame, over);
     if (overlay_ == Overlay::files)
@@ -941,6 +1090,8 @@ void App::draw(Frame &frame)
         paint.heading("Which program Play starts", 460, 170, 36);
         program_list_.draw(over);
     }
+    if (overlay_ == Overlay::settings)
+        draw_settings(over);
     if (overlay_ == Overlay::menu)
     {
         ui::Painter paint(frame.overlay, fonts_, theme_, frame.glass_texture);
@@ -1176,6 +1327,19 @@ void App::draw_options(ui::Canvas &canvas)
     const Rect field{360, 490, 1200, 80};
     paint.field(field, options_text_.empty() ? "--fullscreen" : options_text_, true, ui::Look{1.0f, 0.0f, false});
     keyboard_.draw(canvas);
+}
+
+void App::draw_settings(ui::Canvas &canvas)
+{
+    hui::gfx::DrawList &list = canvas.list;
+    ui::Painter paint(list, fonts_, theme_, canvas.glass);
+    list.rounded_rect({0, 0, 1920, 1080}, 0, Color::rgb(0x000000, 0.55f));
+    const std::string name = open_game_ != nullptr ? open_game_->name : std::string();
+    paint.heading(name + " settings", 360, 150, 40);
+    paint.body("Saved for the next start, in the game's own settings file.", 360, 194, 22, theme_.text_muted);
+    settings_list_.draw(canvas);
+    static const ui::Hint hints[] = {{ui::Button::dpad, "Change"}, {ui::Button::circle, "Back"}};
+    draw_hints(list, hints, 2);
 }
 
 void App::draw_search(ui::Canvas &canvas)

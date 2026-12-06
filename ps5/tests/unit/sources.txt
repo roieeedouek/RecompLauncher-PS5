@@ -11,3 +11,5 @@ src/rl/stb_image_impl.c
 src/rl/wine.cpp
 src/rl/play.cpp
 src/rl/manifest.cpp
+src/rl/settings_file.cpp
+src/rl/game_settings.cpp

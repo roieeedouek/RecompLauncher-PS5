@@ -3,6 +3,8 @@
 
 #include "rl/play.hpp"
 
+#include "rl/game_settings.hpp"
+
 #include "rl/files.hpp"
 
 #include <cstdio>
@@ -196,6 +198,37 @@ bool prepared(const Installed &installed)
     return true;
 }
 
+std::vector<SettingState> game_settings(const Installed &installed, Manifest *manifest)
+{
+    if (!read_manifest(installed.folder, manifest))
+        return {};
+    return current_settings(*manifest, console_context(installed), installed.picks);
+}
+
+bool choose_setting(const Installed &installed, const std::string &setting_id, int choice, std::string *error)
+{
+    Manifest manifest;
+    if (!read_manifest(installed.folder, &manifest))
+    {
+        *error = "Its release has no settings.";
+        return false;
+    }
+    for (const ManifestSetting &setting : manifest.settings)
+    {
+        if (setting.id != setting_id)
+            continue;
+        if (!write_setting_choice(manifest, console_context(installed), setting, choice, error))
+            return false;
+        if (setting.target == "args" && !set_setting_pick(installed, setting_id, choice, error))
+            return false;
+        const std::string &label = setting.choices[static_cast<std::size_t>(choice)].label;
+        *error = setting.label + ": " + label + ".";
+        return true;
+    }
+    *error = "That isn't one of its settings.";
+    return false;
+}
+
 PlayStep next_step(const Installed &installed)
 {
     // A program the player picked plays as it is: no release step first.
@@ -279,6 +312,13 @@ bool make_plan(const Installed &installed, const Game &game, PlayStep step, Play
             program_env.emplace_back(game.files_env, path);
     }
 
+    // The release's settings on the command line, then the player's own
+    // launch options, as on the desktop.
+    if (step == PlayStep::play && has_manifest && !chosen)
+    {
+        if (!expand_all(setting_arguments(manifest, installed.picks), context, &arguments, error))
+            return false;
+    }
     if (step == PlayStep::play)
     {
         LaunchOptions options;

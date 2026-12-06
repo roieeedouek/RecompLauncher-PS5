@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "rl/game_settings.hpp"
+
 #include "rl/catalog.hpp"
 
 #include <atomic>
@@ -69,6 +71,9 @@ struct Installed
     bool pad_pointer = false;
     // When this version was installed (Unix seconds). Saving a setting keeps it.
     std::int64_t installed_at = 0;
+    // The release's settings on the command line: setting id -> choice
+    // (game_settings.hpp). Settings in a file live in that file.
+    SettingPicks picks;
 };
 
 // Every game folder with our marker in the games root.
@@ -128,6 +133,8 @@ bool mark_prepared(const Installed &installed, std::string *error);
 
 // Saves the player's launch options for the game (checked at Play).
 bool set_launch_options(const Installed &installed, const std::string &text, std::string *error);
+// Remembers a command-line setting's choice.
+bool set_setting_pick(const Installed &installed, const std::string &setting_id, int choice, std::string *error);
 
 // Deletes a game's folder, saves beside it included.
 bool remove(const Installed &installed, std::string *error);

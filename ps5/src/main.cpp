@@ -218,7 +218,8 @@ int main()
     // Developer requests come through the install folder, which a PC can write
     // over FTP: dev/request.txt holds one line, "<verb> <argument> <token>",
     // honoured once per token. Verbs: open <id>, install <id>, play <id>,
-    // gamefile <id>=<path>, shot <name>.
+    // gamefile <id>=<path>, program, options, sharecpu, padmouse,
+    // setting <id>=<setting id>:<choice>, shot <name>.
     const std::string request_path = install + "/dev/request.txt";
     const std::string dev_root = std::string(kDataRoot) + "/dev";
     std::string handled_token;
@@ -274,6 +275,18 @@ int main()
             const std::string pair = argument;
             const std::size_t equals = pair.find('=');
             ok = equals != std::string::npos && app.pad_pointer_by_id(pair.substr(0, equals), pair.substr(equals + 1) == "on");
+        }
+        else if (what == "setting")
+        {
+            // setting <id>=<setting id>:<choice number, from 0>
+            const std::string pair = argument;
+            const std::size_t equals = pair.find('=');
+            const std::size_t colon = pair.rfind(':');
+            const bool parts = equals != std::string::npos && colon != std::string::npos && colon > equals;
+            const std::string choice = parts ? pair.substr(colon + 1) : std::string();
+            const bool number = !choice.empty() && choice.find_first_not_of("0123456789") == std::string::npos;
+            ok = parts && number &&
+                 app.setting_by_id(pair.substr(0, equals), pair.substr(equals + 1, colon - equals - 1), std::stoi(choice));
         }
         else if (what == "gamefile")
         {

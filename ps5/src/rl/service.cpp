@@ -360,6 +360,13 @@ bool Service::set_pad_pointer(const Installed &installed, bool on)
                      });
 }
 
+bool Service::set_setting(const Installed &installed, const std::string &setting_id, int choice)
+{
+    return start_job(JobState::Kind::options, installed.id,
+                     [installed, setting_id, choice](std::string *message)
+                     { return rl::choose_setting(installed, setting_id, choice, message); });
+}
+
 bool Service::play(const Installed &installed, const Game &game, bool setup)
 {
     return start_job(JobState::Kind::play, installed.id,

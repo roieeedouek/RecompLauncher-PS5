@@ -44,6 +44,54 @@ ManifestProgram program_of(const json::Value &value)
     return program;
 }
 
+KeyValues key_values_of(const json::Value &value)
+{
+    KeyValues out;
+    for (const auto &member : value.members())
+    {
+        if (member.second.is_string())
+            out.emplace_back(member.first, std::string(member.second.str()));
+    }
+    return out;
+}
+
+ManifestConfig config_of(const json::Value &value)
+{
+    ManifestConfig config;
+    if (value["id"].is_string())
+        config.id = value["id"].str();
+    config.format = value["format"].str();
+    for (const json::Value &place : value["file"].items())
+    {
+        if (place["path"].is_string())
+            config.file.push_back({std::string(place["path"].str()), std::string(place["if"].str())});
+    }
+    return config;
+}
+
+ManifestSetting setting_of(const json::Value &value)
+{
+    ManifestSetting setting;
+    setting.id = value["id"].str();
+    setting.label = value["label"].str();
+    setting.help = value["help"].str();
+    if (value["in"].is_string())
+        setting.target = value["in"].str();
+    setting.group = value["group"].str();
+    setting.advanced = value["advanced"].boolean();
+    setting.defaults = key_values_of(value["defaults"]);
+    setting.when = key_values_of(value["when"]);
+    for (const json::Value &item : value["choices"].items())
+    {
+        ManifestChoice choice;
+        choice.label = item["label"].str();
+        choice.set = key_values_of(item["set"]);
+        choice.args = strings_of(item["args"]);
+        setting.choices.push_back(choice);
+    }
+    return setting;
+}
+
 } // namespace
 
 bool parse_manifest(std::string_view text, Manifest *out, std::string *error)
@@ -80,6 +128,14 @@ bool parse_manifest(std::string_view text, Manifest *out, std::string *error)
     }
     out->prepare = program_of(root["prepare"]);
     out->start = program_of(root["start"]);
+    for (const json::Value &item : root["config"].items())
+        out->config.push_back(config_of(item));
+    for (const json::Value &item : root["settings"].items())
+    {
+        ManifestSetting setting = setting_of(item);
+        if (!setting.id.empty() && !setting.choices.empty())
+            out->settings.push_back(setting);
+    }
     return true;
 }
 

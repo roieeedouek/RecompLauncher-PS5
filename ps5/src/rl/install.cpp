@@ -77,7 +77,15 @@ std::string marker_json(const Installed &installed)
     out += "  \"program_choice\": " + json::quote(installed.program_choice) + ",\n";
     out += std::string("  \"share_cpu\": ") + (installed.share_cpu ? "true" : "false") + ",\n";
     out += std::string("  \"pad_pointer\": ") + (installed.pad_pointer ? "true" : "false") + ",\n";
-    out += "  \"installed\": " + std::to_string(static_cast<long long>(installed.installed_at)) + "\n}\n";
+    out += "  \"installed\": " + std::to_string(static_cast<long long>(installed.installed_at)) + ",\n";
+    std::string picks = "{";
+    for (const auto &pick : installed.picks)
+    {
+        if (picks.size() > 1)
+            picks += ", ";
+        picks += json::quote(pick.first) + ": " + std::to_string(pick.second);
+    }
+    out += "  \"picks\": " + picks + "}\n}\n";
     return out;
 }
 
@@ -106,6 +114,8 @@ bool read_marker(const std::string &folder, Installed *out)
     out->share_cpu = value["share_cpu"].boolean();
     out->pad_pointer = value["pad_pointer"].boolean();
     out->installed_at = static_cast<std::int64_t>(value["installed"].num());
+    for (const auto &pick : value["picks"].members())
+        out->picks[pick.first] = static_cast<int>(pick.second.num());
     out->folder = folder;
     return true;
 }
@@ -384,6 +394,7 @@ bool install(const Game &game, const Places &places, const Report &report, const
         installed.program_choice = before.program_choice;
         installed.share_cpu = before.share_cpu;
         installed.pad_pointer = before.pad_pointer;
+        installed.picks = before.picks;
         keep_written_files(target, game_folder);
         installed.game_files = before.game_files;
     }
@@ -530,6 +541,18 @@ bool set_launch_options(const Installed &installed, const std::string &text, std
     if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
     {
         *error = "The launch options couldn't be saved.";
+        return false;
+    }
+    return true;
+}
+
+bool set_setting_pick(const Installed &installed, const std::string &setting_id, int choice, std::string *error)
+{
+    Installed updated = installed;
+    updated.picks[setting_id] = choice;
+    if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
+    {
+        *error = "The choice couldn't be saved.";
         return false;
     }
     return true;

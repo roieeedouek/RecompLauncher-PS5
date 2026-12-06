@@ -10,6 +10,7 @@
 #include "core/input.hpp"
 #include "gfx/backdrop_spec.hpp"
 #include "gfx/draw_list.hpp"
+#include "rl/play.hpp"
 #include "rl/service.hpp"
 #include "ui/components/dialog.hpp"
 #include "ui/components/grid.hpp"
@@ -78,6 +79,7 @@ class App
     bool options_by_id(const std::string &id, const std::string &text);
     bool share_cpu_by_id(const std::string &id, bool on);
     bool pad_pointer_by_id(const std::string &id, bool on);
+    bool setting_by_id(const std::string &id, const std::string &setting_id, int choice);
     // A game ready in the runner: main restarts the title into it.
     bool take_play_request(std::string *profile_id);
 
@@ -98,6 +100,7 @@ class App
         menu,
         options,
         program,
+        settings,
     };
     enum class GameAction : int
     {
@@ -107,6 +110,7 @@ class App
         game_file,
         options,
         program,
+        settings,
         share_cpu,
         pad_pointer,
         remove,
@@ -142,6 +146,10 @@ class App
     void update_menu(const hui::InputFrame &input);
     void update_options(const hui::InputFrame &input);
     void update_program(const hui::InputFrame &input);
+    void update_settings(const hui::InputFrame &input);
+    void open_settings();
+    void rebuild_settings();
+    void step_setting(int index, int direction);
     void pick_game_file(const std::string &path);
     void open_game(const Game &game);
     void rebuild_actions();
@@ -155,6 +163,7 @@ class App
     void draw_files(hui::ui::Canvas &canvas);
     void draw_search(hui::ui::Canvas &canvas);
     void draw_options(hui::ui::Canvas &canvas);
+    void draw_settings(hui::ui::Canvas &canvas);
     void draw_hints(hui::gfx::DrawList &list, const hui::ui::Hint *hints, int count);
 
     const hui::ui::Fonts &fonts_;
@@ -190,6 +199,12 @@ class App
     std::vector<std::string> files_paths_; // full paths behind files_list_ rows; "" = up
     std::vector<bool> files_dirs_;
     std::vector<std::string> program_paths_; // behind program_list_ rows; "" = the release's way
+    // The open game's settings (from its recomplauncher.json) and the choice
+    // each is on; settings_rows_ maps settings_list_ rows to them.
+    Manifest settings_manifest_;
+    std::vector<SettingState> settings_states_;
+    std::vector<int> settings_rows_; // a setting's index; kHeaderRow or kAdvancedRow
+    bool show_advanced_ = false;
 
     hui::ui::TabBar tabs_;
     hui::ui::GridView grid_;
@@ -197,6 +212,7 @@ class App
     hui::ui::ListView files_list_;
     hui::ui::ListView menu_list_;
     hui::ui::ListView program_list_;
+    hui::ui::ListView settings_list_;
     hui::ui::Keyboard keyboard_;
     hui::ui::Dialog dialog_;
     hui::ui::ToastStack toasts_;
