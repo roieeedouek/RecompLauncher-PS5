@@ -154,7 +154,8 @@ class App
     void open_game(const Game &game);
     void rebuild_actions();
     void run_action(GameAction action);
-    void open_files(const std::string &folder);
+    // By value: callers pass one of files_paths_, which this clears.
+    void open_files(std::string folder);
 
     void draw_home(Frame &frame, hui::ui::Canvas &canvas);
     void draw_cell(hui::ui::Canvas &canvas, const hui::gfx::Rect &cell, int index, float focus);

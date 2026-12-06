@@ -771,7 +771,7 @@ void App::update_search(const InputFrame &input)
     }
 }
 
-void App::open_files(const std::string &folder)
+void App::open_files(std::string folder)
 {
     overlay_ = Overlay::files;
     files_folder_ = folder;
