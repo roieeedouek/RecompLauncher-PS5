@@ -4,6 +4,7 @@
 #include "rl/app.hpp"
 
 #include "rl/files.hpp"
+#include "rl/play.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/widgets.hpp"
 
@@ -76,8 +77,6 @@ const char *stage_text(Progress::Stage stage)
         return "Checking the download";
     case Progress::Stage::unpack:
         return "Unpacking";
-    case Progress::Stage::art:
-        return "Making the title art";
     case Progress::Stage::finish:
         return "Finishing";
     }
@@ -154,19 +153,22 @@ App::App(const ui::Fonts &fonts, Service &service, Textures textures, std::strin
     keyboard_.set_bounds({360, 600, 1200, 400});
     keyboard_.on_text = [this](std::string_view text)
     {
-        query_ += std::string(text);
-        rebuild_view();
+        *typing_ += std::string(text);
+        if (typing_ == &query_)
+            rebuild_view();
     };
     keyboard_.on_backspace = [this]
     {
-        if (query_.empty())
+        std::string &text = *typing_;
+        if (text.empty())
             return;
         // Back over one whole UTF-8 character.
-        std::size_t cut = query_.size() - 1;
-        while (cut > 0 && (static_cast<unsigned char>(query_[cut]) & 0xC0) == 0x80)
+        std::size_t cut = text.size() - 1;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
             --cut;
-        query_.erase(cut);
-        rebuild_view();
+        text.erase(cut);
+        if (typing_ == &query_)
+            rebuild_view();
     };
 
     dialog_.style.theme = theme_;
@@ -210,6 +212,23 @@ bool App::install_by_id(const std::string &id)
     return true;
 }
 
+bool App::play_by_id(const std::string &id)
+{
+    if (!open_by_id(id) || installed_copy(id) == nullptr)
+        return false;
+    run_action(GameAction::play);
+    return true;
+}
+
+bool App::take_play_request(std::string *profile_id)
+{
+    if (play_profile_.empty())
+        return false;
+    *profile_id = play_profile_;
+    play_profile_.clear();
+    return true;
+}
+
 // ---- data ----
 
 void App::sync_service()
@@ -236,14 +255,14 @@ void App::sync_service()
     {
         installed_revision_ = revision;
         installed_ = service_.installed();
-        roots_ = service_.import_roots();
-        if (root_choice_ >= roots_.size())
-            root_choice_ = 0;
         if (tab_ == Tab::installed)
             rebuild_view();
         if (overlay_ == Overlay::game)
             rebuild_actions();
     }
+    std::string ready;
+    if (service_.take_play(&ready))
+        play_profile_ = ready;
     const bool was_running = job_.running;
     job_ = service_.job();
     // A job that just started shows Stop in place of the actions it blocks.
@@ -404,6 +423,9 @@ void App::update(const InputFrame &input, float dt)
     case Overlay::menu:
         update_menu(input);
         break;
+    case Overlay::options:
+        update_options(input);
+        break;
     }
     tabs_.update(dt);
     grid_.update(dt);
@@ -495,41 +517,48 @@ void App::rebuild_actions()
     }
     if (copy == nullptr)
     {
-        ui::ListItem install = row("Install for Playden");
+        ui::ListItem install = row("Install");
         install.value = open_game_->size;
         install.disabled = busy;
         add(GameAction::install, install);
+        action_list_.set_items(std::move(items));
+        return;
     }
-    else if (!copy->in_playden)
+    ui::ListItem play = row("Play");
+    play.disabled = busy;
+    add(GameAction::play, play);
+    if (!setup_program(*copy, *open_game_).empty())
     {
-        const bool newer = !open_game_->version.empty() && copy->version != open_game_->version;
-        ui::ListItem install = row(newer ? "Update to " + open_game_->version : "Reinstall");
-        install.value = copy->version.empty() ? std::string() : "v" + copy->version;
-        install.badge = newer ? "NEW" : "";
-        install.disabled = busy;
-        add(GameAction::install, install);
+        ui::ListItem setup = row("Run its setup");
+        setup.value = files::base_name(open_game_->boot_setup);
+        setup.disabled = busy;
+        add(GameAction::setup, setup);
     }
-    if (copy == nullptr && roots_.size() > 1)
+    const std::string &how = open_game_->files_how;
+    if (how == "folder" || how == "flag" || how == "env")
     {
-        ui::ListItem where = row("Install to");
-        where.value = root_label(roots_[root_choice_]);
-        where.chevron = true;
-        add(GameAction::where, where);
-    }
-    if (copy != nullptr && open_game_->files_how == "folder")
-    {
-        ui::ListItem file = row("Add your game file");
-        file.value = copy->game_files.empty() ? "Needed" : std::to_string(copy->game_files.size()) + " added";
+        ui::ListItem file = row("Your game file");
+        file.value = needs_game_file(*copy, *open_game_) ? "Needed"
+                     : copy->game_path.empty()          ? files::base_name(copy->game_files.back())
+                                                        : files::base_name(copy->game_path);
         file.chevron = true;
         file.disabled = busy;
         add(GameAction::game_file, file);
     }
-    if (copy != nullptr && !copy->in_playden)
-    {
-        ui::ListItem remove = row("Remove");
-        remove.disabled = busy;
-        add(GameAction::remove, remove);
-    }
+    ui::ListItem options = row("Launch options");
+    options.value = copy->launch_options.empty() ? "None" : copy->launch_options;
+    options.chevron = true;
+    options.disabled = busy;
+    add(GameAction::options, options);
+    const bool newer = !open_game_->version.empty() && copy->version != open_game_->version;
+    ui::ListItem install = row(newer ? "Update to " + open_game_->version : "Reinstall");
+    install.value = copy->version.empty() ? std::string() : "v" + copy->version;
+    install.badge = newer ? "NEW" : "";
+    install.disabled = busy;
+    add(GameAction::install, install);
+    ui::ListItem remove = row("Remove");
+    remove.disabled = busy;
+    add(GameAction::remove, remove);
     action_list_.set_items(std::move(items));
 }
 
@@ -540,18 +569,25 @@ void App::run_action(GameAction action)
     const Installed *copy = installed_copy(open_game_->id);
     switch (action)
     {
+    case GameAction::play:
+        if (copy != nullptr && !service_.play(*copy, *open_game_))
+            toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
+        break;
+    case GameAction::setup:
+        if (copy != nullptr && !service_.play(*copy, *open_game_, true))
+            toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
+        break;
     case GameAction::install:
-    {
-        const std::string root =
-            copy != nullptr ? files::parent(copy->folder) : (roots_.empty() ? "/data/playden-import" : roots_[root_choice_]);
-        if (!service_.install(*open_game_, root))
+        if (!service_.install(*open_game_))
             toasts_.push(ui::StatusKind::warning, "Busy", "Another install is running. It goes on after.");
         break;
-    }
-    case GameAction::where:
-        if (!roots_.empty())
-            root_choice_ = (root_choice_ + 1) % roots_.size();
-        break;
+    case GameAction::options:
+        overlay_ = Overlay::options;
+        options_text_ = copy != nullptr ? copy->launch_options : std::string();
+        typing_ = &options_text_;
+        keyboard_.enter();
+        feedback_.play(hui::audio::Cue::modal_open);
+        return;
     case GameAction::game_file:
     {
         const std::vector<std::string> drives = drive_roots();
@@ -565,7 +601,7 @@ void App::run_action(GameAction action)
         content.icon = ui::StatusKind::warning;
         content.title = "Remove " + open_game_->name + "?";
         content.body = "Its folder is deleted from " + (copy != nullptr ? copy->folder : std::string()) +
-                       ", with the game files you added. Saves Playden keeps for it are not touched.";
+                       ", with the game files you added and the saves it keeps there.";
         ui::DialogButton remove_button{"Remove", ui::ButtonKind::primary, true};
         content.buttons = {{"Keep it"}, remove_button};
         dialog_.open(content, feedback_);
@@ -660,8 +696,26 @@ void App::open_files(const std::string &folder)
     files_list_.enter();
 }
 
+void App::pick_game_file(const std::string &path)
+{
+    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
+    overlay_ = Overlay::game;
+    if (copy == nullptr)
+        return;
+    if (!service_.set_game_file(*copy, *open_game_, path))
+        toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
+    rebuild_actions();
+}
+
 void App::update_files(const InputFrame &input)
 {
+    // Square takes the folder being shown, for a recomp that reads its game
+    // from a folder (an extracted disc).
+    if (input.is_pressed(Action::west) && !files_folder_.empty())
+    {
+        pick_game_file(files_folder_);
+        return;
+    }
     const ui::Event event = files_list_.handle(input, feedback_);
     if (event == ui::Event::cancelled)
     {
@@ -685,13 +739,30 @@ void App::update_files(const InputFrame &input)
         open_files(files_paths_[focus]);
         return;
     }
-    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
-    if (copy == nullptr)
+    pick_game_file(files_paths_[focus]);
+}
+
+void App::update_options(const InputFrame &input)
+{
+    const ui::Event event = keyboard_.handle(input, feedback_);
+    if (event != ui::Event::activated && event != ui::Event::cancelled)
         return;
+    typing_ = &query_;
     overlay_ = Overlay::game;
-    if (!service_.add_game_file(*copy, *open_game_, files_paths_[focus]))
-        toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the install that is running.");
-    rebuild_actions();
+    feedback_.play(hui::audio::Cue::modal_close);
+    const Installed *copy = open_game_ != nullptr ? installed_copy(open_game_->id) : nullptr;
+    if (event != ui::Event::activated || copy == nullptr)
+        return;
+    // Checked here so a mistake shows while the text is in front of the player.
+    LaunchOptions parsed;
+    std::string error;
+    if (!parse_launch_options(options_text_, &parsed, &error))
+    {
+        toasts_.push(ui::StatusKind::danger, "Launch options", error, 7.0f);
+        return;
+    }
+    if (!service_.set_launch_options(*copy, options_text_))
+        toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
 }
 
 void App::update_confirm(const InputFrame &input)
@@ -746,12 +817,16 @@ void App::draw(Frame &frame)
     ui::Canvas scene{frame.scene, fonts_, 0, time_};
     draw_home(frame, scene);
     ui::Canvas over{frame.overlay, fonts_, frame.glass_texture, time_};
-    if (overlay_ == Overlay::game || overlay_ == Overlay::files || overlay_ == Overlay::confirm_remove)
+    const bool over_game = overlay_ == Overlay::game || overlay_ == Overlay::files ||
+                           overlay_ == Overlay::confirm_remove || overlay_ == Overlay::options;
+    if (over_game)
         draw_game(frame, over);
     if (overlay_ == Overlay::files)
         draw_files(over);
     if (overlay_ == Overlay::search)
         draw_search(over);
+    if (overlay_ == Overlay::options)
+        draw_options(over);
     if (overlay_ == Overlay::menu)
     {
         ui::Painter paint(frame.overlay, fonts_, theme_, frame.glass_texture);
@@ -784,7 +859,7 @@ void App::draw_home(Frame &frame, ui::Canvas &canvas)
         status = catalog_state_.loading ? "Reading the list from recomplauncher.com\xE2\x80\xA6" : "No list yet";
     else
         status = std::to_string(catalog_->games.size()) + " of " + std::to_string(catalog_->listed) +
-                 " recomps run through Playden";
+                 " recomps play on PS5";
     if (catalog_state_.offline)
         status += " \xC2\xB7 offline copy";
     paint.body(status, 1840, 80, 22, muted, Align::right);
@@ -803,7 +878,7 @@ void App::draw_home(Frame &frame, ui::Canvas &canvas)
         const char *line = tab_ == Tab::installed ? "Nothing installed yet." : "No recomp matches.";
         paint.heading(line, 960, 560, 34, Align::center);
         if (tab_ == Tab::installed)
-            paint.body("Pick a recomp in All recomps and choose Install for Playden.", 960, 610, 22, muted,
+            paint.body("Pick a recomp in All recomps and choose Install.", 960, 610, 22, muted,
                        Align::center);
     }
     else
@@ -853,7 +928,7 @@ void App::draw_cell(ui::Canvas &canvas, const Rect &cell, int index, float focus
     if (copy == nullptr && !working)
         return;
     // A small plate in the corner: where it is in its life.
-    const char *label = working ? "Installing" : (copy->in_playden ? "In Playden" : "Ready");
+    const char *label = working ? "Working" : (needs_game_file(*copy, *game) ? "Needs your file" : "Installed");
     const float width = fonts_.semibold.measure(label, 17) + 24;
     const Rect plate{cell.x + 10, cell.y + 10, width, 32};
     canvas.list.rounded_rect(plate, 16, working ? Color::rgb(0xf5a524) : Color::rgb(kTeal));
@@ -936,15 +1011,19 @@ void App::draw_game(Frame &frame, ui::Canvas &canvas)
     }
     else if (copy != nullptr)
     {
-        ui::paragraph(list, fonts_.regular, next_step_in_playden(*copy), 1250, status_y, 22, 580, 30, theme_.text, 4);
+        const std::string status = needs_game_file(*copy, game)
+                                       ? "Installed. Add your game file, then press Play."
+                                       : "Ready to play. It runs in Windows on this PS5 (prospero-win). "
+                                         "Hold Options and Create for 3 s to close it.";
+        ui::paragraph(list, fonts_.regular, status, 1250, status_y, 22, 580, 30, theme_.text, 4);
         if (!copy->program.empty())
             paint.body("Program: " + copy->program, 1250, status_y + 130, 20, theme_.text_muted);
     }
     else
     {
         ui::paragraph(list, fonts_.regular,
-                      "Installs the Windows build into Playden's import folder, with its icon and "
-                      "background for the PS5 Home screen. Playden runs it.",
+                      "Installs the recomp's Windows build. It plays right here, in Windows "
+                      "for PS5 (prospero-win), with your DualSense.",
                       1250, status_y, 22, 580, 30, theme_.text_muted, 4);
     }
     action_list_.set_active(overlay_ == Overlay::game);
@@ -964,8 +1043,22 @@ void App::draw_files(ui::Canvas &canvas)
     const std::string where = files_folder_.empty() ? "Choose a drive" : files_folder_;
     paint.body(where, 360, 194, 22, theme_.text_muted);
     files_list_.draw(canvas);
-    static const ui::Hint hints[] = {{ui::Button::cross, "Open"}, {ui::Button::circle, "Up"}};
-    draw_hints(list, hints, 2);
+    static const ui::Hint hints[] = {
+        {ui::Button::cross, "Open"}, {ui::Button::square, "Use this folder"}, {ui::Button::circle, "Up"}};
+    draw_hints(list, hints, 3);
+}
+
+void App::draw_options(ui::Canvas &canvas)
+{
+    hui::gfx::DrawList &list = canvas.list;
+    ui::Painter paint(list, fonts_, theme_, canvas.glass);
+    list.glass(canvas.glass, {340, 380, 1240, 650}, 20, Color::rgb(0x0b1f2a, 0.8f));
+    paint.heading("Launch options", 360, 430, 32);
+    paint.body("Arguments for the game, or NAME=value %command% arguments, as on Steam.", 360, 466, 20,
+               theme_.text_muted);
+    const Rect field{360, 490, 1200, 80};
+    paint.field(field, options_text_.empty() ? "--fullscreen" : options_text_, true, ui::Look{1.0f, 0.0f, false});
+    keyboard_.draw(canvas);
 }
 
 void App::draw_search(ui::Canvas &canvas)

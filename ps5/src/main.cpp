@@ -19,6 +19,7 @@
 #include "rl/app.hpp"
 #include "rl/files.hpp"
 #include "rl/http.hpp"
+#include "rl/wine.hpp"
 #include "ui/fonts.hpp"
 
 #include <GL/glcorearb.h>
@@ -27,6 +28,8 @@
 #include <span>
 #include <string>
 #include <vector>
+
+extern "C" int sceSystemServiceLoadExec(const char *path, char *const argv[]);
 
 namespace
 {
@@ -102,6 +105,29 @@ bool save_picture(const std::string &path, int width, int height)
     return rl::files::write_atomic(path, out);
 }
 
+// The title restarts into the Windows runner (prospero-win's program, packed
+// beside eboot.bin) with the game's profile. When the game ends, the runner
+// starts /app0/eboot.bin again: RecompLauncher. Once /data is granted /app0
+// isn't visible, and the sandbox's view of the same folder is tried next.
+void start_runner(const std::string &profile, rl::Service *service, hui::ps5::Pad *pad)
+{
+    const std::string word = "profile=" + profile;
+    char *argv[] = {const_cast<char *>(word.c_str()), nullptr};
+    const std::string paths[] = {"/app0/wine-runner.bin",
+                                 std::string("/mnt/sandbox/") + kTitleId + "_000/app0/wine-runner.bin"};
+    hui::sys::log("[RL] starting %s in the runner", profile.c_str());
+    service->stop();
+    pad->close();
+    std::fflush(stdout);
+    for (const std::string &path : paths)
+    {
+        const int result = sceSystemServiceLoadExec(path.c_str(), argv);
+        hui::sys::log("[RL] LoadExec %s failed rc=0x%08x", path.c_str(), static_cast<unsigned>(result));
+    }
+    // Nothing started: this process can't carry on without its workers.
+    hui::sys::quit();
+}
+
 std::string read_version(const std::string &install)
 {
     std::string text;
@@ -170,9 +196,11 @@ int main()
     sys::log("[RL] sounds files=%d rejected=%d", bank.files, bank.rejected);
 
     rl::http::init();
-    rl::Places places = rl::Places::console();
+    rl::Places places;
     places.data_root = kDataRoot;
-    rl::Service service(places);
+    rl::wine::Layout layout;
+    places.games_root = layout.games();
+    rl::Service service(places, layout, install + "/wine-template");
     service.start();
     rl::Textures textures;
     textures.create = [&](int w, int h, const std::uint8_t *rgba) { return renderer.batch().create_texture(w, h, rgba); };
@@ -189,7 +217,7 @@ int main()
 
     // Developer requests come through the install folder, which a PC can write
     // over FTP: dev/request.txt holds one line, "<verb> <argument> <token>",
-    // honoured once per token. Verbs: open <id>, install <id>, shot <name>.
+    // honoured once per token. Verbs: open <id>, install <id>, play <id>, shot <name>.
     const std::string request_path = install + "/dev/request.txt";
     const std::string dev_root = std::string(kDataRoot) + "/dev";
     std::string handled_token;
@@ -214,6 +242,8 @@ int main()
         bool ok = true;
         if (what == "open")
             ok = app.open_by_id(argument);
+        else if (what == "play")
+            ok = app.play_by_id(argument);
         else if (what == "install")
             ok = app.install_by_id(argument);
         else if (what == "shot")
@@ -283,6 +313,9 @@ int main()
             std::fflush(stdout);
         if (frames % 30 == 0)
             poll_request();
+        std::string profile;
+        if (app.take_play_request(&profile))
+            start_runner(profile, &service, &pad);
         if (app.wants_quit())
         {
             sys::log("[RL] closing");

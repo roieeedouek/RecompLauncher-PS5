@@ -3,6 +3,7 @@
 
 #include "rl/files.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -226,6 +227,52 @@ bool copy_file(const std::string &from, const std::string &to, const Progress &p
     {
         *error = "Can't finish " + to + ": " + std::strerror(errno);
         return false;
+    }
+    return true;
+}
+
+bool copy_tree(const std::string &from, const std::string &to, const Progress &progress, std::string *error)
+{
+    const std::vector<std::string> paths = walk(from);
+    std::int64_t total = 0;
+    for (const std::string &relative : paths)
+        total += std::max<std::int64_t>(0, size_of(join(from, relative)));
+    if (!make_dirs(to))
+    {
+        *error = "Can't make " + to + ".";
+        return false;
+    }
+    std::int64_t before = 0;
+    for (const std::string &relative : paths)
+    {
+        const std::string target = join(to, relative);
+        if (!make_dirs(parent(target)))
+        {
+            *error = "Can't make the folder for " + relative + ".";
+            return false;
+        }
+        const auto step = [&](std::int64_t done, std::int64_t)
+        {
+            return !progress || progress(before + done, total);
+        };
+        if (!copy_file(join(from, relative), target, step, error))
+            return false;
+        before += std::max<std::int64_t>(0, size_of(target));
+    }
+    // Empty folders (a prefix's user folders) are part of the tree too.
+    std::vector<std::string> pending{""};
+    while (!pending.empty())
+    {
+        const std::string relative = pending.back();
+        pending.pop_back();
+        for (const Entry &entry : list(relative.empty() ? from : join(from, relative)))
+        {
+            if (!entry.dir)
+                continue;
+            const std::string path = relative.empty() ? entry.name : relative + "/" + entry.name;
+            make_dirs(join(to, path));
+            pending.push_back(path);
+        }
     }
     return true;
 }

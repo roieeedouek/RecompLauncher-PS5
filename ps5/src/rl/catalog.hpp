@@ -47,9 +47,16 @@ struct Game
     // (the game asks for them), "folder" (they go in a folder of the install),
     // others or empty when not known.
     std::string files_how;
-    std::string files_folder;
-    std::string files_accepts;
+    std::string files_folder;  // how = folder: where the copy goes in the install
+    std::string files_flag;    // how = flag: the argument that takes its path
+    std::string files_env;     // how = env: the variable that holds its path
+    std::string files_accepts; // "file", "folder", "folder or iso"...
     std::string files_what;
+    // Arguments the recomp always gets (boot.args), one line.
+    std::string boot_args;
+    // The recomp's own setup program (boot.setup), run once before playing:
+    // it builds the game from the player's copy (or compiles its shaders).
+    std::string boot_setup;
     std::vector<std::string> tags;
     std::vector<std::string> features;
     std::int64_t downloads = 0;

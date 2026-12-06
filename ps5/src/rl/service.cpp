@@ -5,6 +5,7 @@
 
 #include "rl/files.hpp"
 #include "rl/http.hpp"
+#include "rl/play.hpp"
 
 #include <algorithm>
 #include <sys/stat.h>
@@ -42,7 +43,8 @@ bool start_thread(pthread_t *thread, void *(*entry)(void *), void *argument)
 
 } // namespace
 
-Service::Service(Places places) : places_(std::move(places))
+Service::Service(Places places, wine::Layout layout, std::string wine_template)
+    : places_(std::move(places)), layout_(std::move(layout)), wine_template_(std::move(wine_template))
 {
 }
 
@@ -215,26 +217,12 @@ void Service::rescan()
     jobs_.emplace_back(
         [this]
         {
-            // Drives come and go: on the console the import roots are looked
-            // for again. places_ changes only here, on this worker, under the lock.
-            if (places_.on_console)
-            {
-                const Places now = Places::console();
-                std::lock_guard<std::mutex> inner(mutex_);
-                places_.import_roots = now.import_roots;
-            }
             std::vector<Installed> found = scan(places_);
             std::lock_guard<std::mutex> inner(mutex_);
             installed_ = std::move(found);
             ++installed_revision_;
         });
     jobs_wake_.notify_one();
-}
-
-std::vector<std::string> Service::import_roots() const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return places_.import_roots;
 }
 
 std::vector<Installed> Service::installed() const
@@ -286,10 +274,10 @@ bool Service::start_job(JobState::Kind kind, const std::string &game_id,
     return true;
 }
 
-bool Service::install(const Game &game, const std::string &import_root)
+bool Service::install(const Game &game)
 {
     return start_job(JobState::Kind::install, game.id,
-                     [this, game, import_root](std::string *error)
+                     [this, game](std::string *error)
                      {
                          const auto report = [this](const Progress &progress)
                          {
@@ -297,14 +285,15 @@ bool Service::install(const Game &game, const std::string &import_root)
                              job_.progress = progress;
                          };
                          Installed installed;
-                         if (!rl::install(game, places_, import_root, report, cancel_, &installed, error))
+                         if (!rl::install(game, places_, report, cancel_, &installed, error))
                              return false;
-                         *error = next_step_in_playden(installed);
+                         *error = needs_game_file(installed, game) ? installed.name + " is installed. Add your game file to play."
+                                                                   : installed.name + " is installed.";
                          return true;
                      });
 }
 
-bool Service::add_game_file(const Installed &installed, const Game &game, const std::string &source)
+bool Service::set_game_file(const Installed &installed, const Game &game, const std::string &source)
 {
     return start_job(JobState::Kind::game_file, game.id,
                      [this, installed, game, source](std::string *error)
@@ -314,11 +303,59 @@ bool Service::add_game_file(const Installed &installed, const Game &game, const 
                              std::lock_guard<std::mutex> lock(mutex_);
                              job_.progress = progress;
                          };
-                         if (!rl::add_game_file(installed, game, source, report, cancel_, error))
+                         if (!rl::set_game_file(installed, game, source, report, cancel_, error))
                              return false;
-                         *error = files::base_name(source) + " is in place.";
+                         *error = files::base_name(source) + " is set up.";
                          return true;
                      });
+}
+
+bool Service::set_launch_options(const Installed &installed, const std::string &text)
+{
+    return start_job(JobState::Kind::options, installed.id,
+                     [installed, text](std::string *error)
+                     {
+                         if (!rl::set_launch_options(installed, text, error))
+                             return false;
+                         *error = "Launch options saved.";
+                         return true;
+                     });
+}
+
+bool Service::play(const Installed &installed, const Game &game, bool setup)
+{
+    return start_job(JobState::Kind::play, installed.id,
+                     [this, installed, game, setup](std::string *error)
+                     {
+                         const auto report = [this](const Progress &progress)
+                         {
+                             std::lock_guard<std::mutex> lock(mutex_);
+                             job_.progress = progress;
+                         };
+                         wine::Profile profile;
+                         const bool made = setup ? make_setup_profile(installed, game, &profile, error)
+                                                 : make_profile(installed, game, &profile, error);
+                         if (!made)
+                             return false;
+                         if (!ensure_prefix(wine_template_, layout_, report, cancel_, error))
+                             return false;
+                         if (!write_profile(layout_, profile, error))
+                             return false;
+                         std::lock_guard<std::mutex> lock(mutex_);
+                         play_ready_ = profile.id;
+                         *error = "Starting " + installed.name + ".";
+                         return true;
+                     });
+}
+
+bool Service::take_play(std::string *profile_id)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (play_ready_.empty())
+        return false;
+    *profile_id = play_ready_;
+    play_ready_.clear();
+    return true;
 }
 
 bool Service::remove(const Installed &installed)

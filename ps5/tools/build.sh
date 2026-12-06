@@ -267,6 +267,20 @@ for asset in icon0.png pic0.dds pic1.dds snd0.at9; do
 done
 [[ ! -d $root/assets ]] || cp -a "$root/assets" "$app/assets"
 
+# The Windows runner (prospero-win, tools/build-wine-runner.sh) and its
+# template prefix (tools/make-wine-template.py): without them the app installs
+# recomps but can't play them.
+wine_dir=${APP_WINE_DIR:-$root/build/wine-runner}
+if [[ -f $wine_dir/wine-runner.bin && -d $wine_dir/win && -d $wine_dir/wine-template ]]; then
+    cp "$wine_dir/wine-runner.bin" "$app/wine-runner.bin"
+    cp -a "$wine_dir/win" "$app/win"
+    cp -a "$wine_dir/wine-template" "$app/wine-template"
+    mkdir -p "$app/licenses"
+    cp -a "$wine_dir/prospero-win-LICENSES" "$app/licenses/prospero-win"
+else
+    echo "warning: no Windows runner in $wine_dir: the app will install recomps but can't play them" >&2
+fi
+
 # The exact-title Lapy helper the app sends to the ELF loader for /data access
 # (src/platform/ps5/elevation.cpp), built from the pinned upstream commit.
 if [[ ${APP_LAPY_HELPER:-0} == 1 ]]; then

@@ -1,22 +1,16 @@
-// RecompLauncher for PS5 - Installing a recomp as a game folder for Playden.
+// RecompLauncher for PS5 - Installing a recomp, and what the player set up for it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// RecompLauncher doesn't run games on the PS5. Playden does: it takes Windows
-// game folders from its import folders and gives each one its own PS5 title
-// running on prospero-win (Wine for PS5). So installing a recomp here means
-// leaving a finished game folder where Playden looks:
+// A recomp's Windows build is unpacked into the Windows prefix the app's
+// runner plays it in (see rl/wine.hpp), as C:\Games\<Game name>:
 //
-//   <import root>/<Game name>/
+//   /data/recomplauncher/wine/prefixes/recomps/drive_c/Games/<Game name>/
 //   ├── <the recomp's release, unpacked>
-//   └── playden/
-//       ├── icon.png             its tile on PS5 Home (Playden reads it)
-//       ├── background.png       behind the tile (Playden reads it)
-//       └── recomplauncher.json  what was installed (Playden ignores it)
+//   └── .recomplauncher.json   what was installed and what the player set up
 //
-// Import roots are /data/playden-import on the console and playden/import on
-// an exFAT USB drive or M.2 SSD (docs/importing-games.md in playden-ps5).
-// When the player moves a game into Playden's storage, the folder, ours
-// included, goes to /data/playden-games/local-<id>; scan() finds it there too.
+// The folder is the game's whole install: saves the recomp keeps beside
+// itself live there too, so an update keeps everything the release doesn't
+// replace.
 
 #pragma once
 
@@ -26,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rl
@@ -37,15 +32,9 @@ struct Places
 {
     std::string data_root = "/data/recomplauncher"; // cache, staging, log
     std::string site = "https://recomplauncher.com";
-    // Folders Playden imports from, in the order they are offered.
-    std::vector<std::string> import_roots;
-    // Where Playden keeps games it copied or moved into its storage.
-    std::vector<std::string> playden_game_roots;
-    // The console's folders: drives are looked for again on each rescan.
-    bool on_console = false;
+    // Where games are installed: the shared prefix's C:\Games.
+    std::string games_root = "/data/recomplauncher/wine/prefixes/recomps/drive_c/Games";
 
-    // The console's: the drop folder, then any drive with playden/import.
-    static Places console();
     std::string catalog_url() const;
     std::string releases_url(const std::string &repo) const;
     std::string cache_folder() const;
@@ -62,19 +51,21 @@ struct Installed
     std::string file;
     std::string program; // relative to folder, '/' between parts
     std::string folder;  // the game folder
-    // Files the player added with Easy Setup (relative to folder).
+    // Files the player copied in with Easy Setup (relative to folder).
     std::vector<std::string> game_files;
-    // In Playden's own storage: Playden owns it now, and removes it.
-    bool in_playden = false;
+    // The player's own copy, where the recomp reads it from its place
+    // (boot.files how = flag or env): a console path.
+    std::string game_path;
+    // The player's launch options, as typed.
+    std::string launch_options;
 };
 
-// Every game folder with our marker under the import roots and Playden's
-// game roots.
+// Every game folder with our marker in the games root.
 std::vector<Installed> scan(const Places &places);
 const Installed *find_installed(const std::vector<Installed> &list, const std::string &id);
 
-// A plain ASCII folder name for a game: Playden plays a folder in place only
-// when its path is ASCII, and Windows refuses some characters.
+// A plain ASCII folder name for a game: the runner takes paths of at most
+// 259 bytes, and Windows refuses some characters.
 std::string folder_name(const Game &game);
 
 // The program that starts the game among the folder's .exe files: the
@@ -92,7 +83,6 @@ struct Progress
         download,
         verify,
         unpack,
-        art,
         finish,
     };
     Stage stage = Stage::release;
@@ -101,22 +91,24 @@ struct Progress
 };
 using Report = std::function<void(const Progress &)>;
 
-// Installs (or updates) game into import_root. cancel stops it between and
-// during steps; nothing half-done is left in the import folder either way.
-bool install(const Game &game, const Places &places, const std::string &import_root,
-             const Report &report, const std::atomic<bool> &cancel, Installed *out,
-             std::string *error);
+// Installs (or updates) game into the games root. cancel stops it between
+// and during steps; nothing half-done is left in the games root either way.
+bool install(const Game &game, const Places &places, const Report &report, const std::atomic<bool> &cancel,
+             Installed *out, std::string *error);
 
-// Easy Setup for a recomp that reads the player's game from a folder of its
-// install (boot.files.how = "folder"): copies source there and records it.
-bool add_game_file(const Installed &installed, const Game &game, const std::string &source,
-                   const Report &report, const std::atomic<bool> &cancel, std::string *error);
+// Easy Setup, the way the catalog's boot.files says the recomp reads the
+// player's copy: how = folder copies source into that folder of the install;
+// how = flag or env records its path for Play to pass on.
+bool set_game_file(const Installed &installed, const Game &game, const std::string &source, const Report &report,
+                   const std::atomic<bool> &cancel, std::string *error);
 
-// Deletes a game folder in an import root. A game in Playden's storage is
-// Playden's to remove, so that is refused.
+// Saves the player's launch options for the game (checked at Play).
+bool set_launch_options(const Installed &installed, const std::string &text, std::string *error);
+
+// Deletes a game's folder, saves beside it included.
 bool remove(const Installed &installed, std::string *error);
 
-// What the player needs to do in Playden next, in one sentence.
-std::string next_step_in_playden(const Installed &installed);
+// Whether the game still needs the player's copy before Play is useful.
+bool needs_game_file(const Installed &installed, const Game &game);
 
 } // namespace rl

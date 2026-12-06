@@ -17,6 +17,7 @@
 #include "rl/art.hpp"
 #include "rl/catalog.hpp"
 #include "rl/install.hpp"
+#include "rl/wine.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -40,7 +41,9 @@ struct JobState
         none,
         install,
         game_file,
+        options,
         remove,
+        play,
     };
     Kind kind = Kind::none;
     std::string game_id;
@@ -64,7 +67,9 @@ struct CatalogState
 class Service
 {
   public:
-    explicit Service(Places places);
+    // wine_template: the app's template prefix, copied into place the
+    // first time a game is played.
+    Service(Places places, wine::Layout layout, std::string wine_template);
     ~Service();
     Service(const Service &) = delete;
     Service &operator=(const Service &) = delete;
@@ -72,9 +77,6 @@ class Service
     void start();
     void stop();
 
-    // Where a game can be installed: the drop folder and the drives with a
-    // playden/import folder, as of the last rescan.
-    std::vector<std::string> import_roots() const;
 
     // ---- catalog ----
     // Reads the copy on disk at once, then the site's when it is older than
@@ -88,9 +90,14 @@ class Service
     std::uint64_t installed_revision() const;
 
     // ---- jobs (one at a time; a request while one runs is refused) ----
-    bool install(const Game &game, const std::string &import_root);
-    bool add_game_file(const Installed &installed, const Game &game, const std::string &source);
+    bool install(const Game &game);
+    bool set_game_file(const Installed &installed, const Game &game, const std::string &source);
+    bool set_launch_options(const Installed &installed, const std::string &text);
     bool remove(const Installed &installed);
+    // Gets the game ready for the runner: Windows the first time, then its
+    // profile. When it worked, take_play() gives the profile id to start.
+    bool play(const Installed &installed, const Game &game, bool setup = false);
+    bool take_play(std::string *profile_id);
     void cancel_job();
     JobState job() const;
 
@@ -123,6 +130,9 @@ class Service
     void finish_job(bool ok, const std::string &message);
 
     Places places_;
+    wine::Layout layout_;
+    std::string wine_template_;
+    std::string play_ready_; // a profile id waiting to be started
     std::atomic<bool> stopping_{false};
     std::atomic<bool> cancel_{false};
 

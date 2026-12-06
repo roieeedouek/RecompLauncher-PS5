@@ -1,9 +1,8 @@
-// RecompLauncher for PS5 - Installing a recomp as a game folder for Playden.
+// RecompLauncher for PS5 - Installing a recomp, and what the player set up for it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rl/install.hpp"
 
-#include "rl/art.hpp"
 #include "rl/files.hpp"
 #include "rl/http.hpp"
 #include "rl/json.hpp"
@@ -21,12 +20,7 @@ namespace rl
 namespace
 {
 
-constexpr const char *kMarker = "playden/recomplauncher.json";
-// Playden's own sizes: a 512x512 icon is used as is; a background is scaled
-// to 3840x2160, so 1920x1080 keeps the file small and still fills it.
-constexpr int kIconSide = 512;
-constexpr int kBackgroundWidth = 1920;
-constexpr int kBackgroundHeight = 1080;
+constexpr const char *kMarker = ".recomplauncher.json";
 
 // Words in an .exe name that mean it isn't the game.
 constexpr const char *kNotTheGame[] = {
@@ -77,6 +71,8 @@ std::string marker_json(const Installed &installed)
     out += "  \"file\": " + json::quote(installed.file) + ",\n";
     out += "  \"program\": " + json::quote(installed.program) + ",\n";
     out += "  \"game_files\": " + files + ",\n";
+    out += "  \"game_path\": " + json::quote(installed.game_path) + ",\n";
+    out += "  \"launch_options\": " + json::quote(installed.launch_options) + ",\n";
     out += "  \"installed\": " + installed_at + "\n}\n";
     return out;
 }
@@ -99,56 +95,38 @@ bool read_marker(const std::string &folder, Installed *out)
     out->program = value["program"].str();
     for (const json::Value &file : value["game_files"].items())
         out->game_files.emplace_back(file.str());
+    out->game_path = value["game_path"].str();
+    out->launch_options = value["launch_options"].str();
     out->folder = folder;
     return true;
 }
 
-// Fetches a picture from the catalog (through the art cache) and decodes it.
-bool fetch_picture(const Places &places, const std::string &url, art::Image *out, std::string *error)
-{
-    if (url.empty())
-    {
-        *error = "no picture";
-        return false;
-    }
-    const std::string cached = art::cache_path(places.art_folder(), url);
-    std::string bytes;
-    if (!files::read_file(cached, &bytes, 32 << 20))
-    {
-        if (!http::get(url, &bytes, error, {}, 32 << 20))
-            return false;
-        files::make_dirs(places.art_folder());
-        files::write_atomic(cached, bytes);
-    }
-    return art::decode(bytes, out, error);
-}
-
-// Title art for Playden. A picture that can't be had is skipped: Playden
-// gives the title its own art then, which is not worth failing over.
-void write_title_art(const Game &game, const Places &places, const std::string &folder)
-{
-    std::string error;
-    art::Image icon;
-    const std::string icon_url = game.icon.empty() ? game.cover : game.icon;
-    if (fetch_picture(places, icon_url, &icon, &error))
-        art::write_png(files::join(folder, "playden/icon.png"), art::fill(icon, kIconSide, kIconSide), true);
-    art::Image hero;
-    if (fetch_picture(places, game.hero, &hero, &error))
-    {
-        const art::Image background = art::fill(hero, kBackgroundWidth, kBackgroundHeight);
-        art::write_png(files::join(folder, "playden/background.png"), background, false);
-    }
-}
-
-// Where a game being installed into import_root is unpacked first: a folder
-// on the same drive, so the finished folder lands with one rename, but
-// outside the import folder, so Playden never lists half a game.
-std::string staging_for(const Places &places, const std::string &import_root, const Game &game)
+// Where a game is unpacked first: a folder on the same drive as the games
+// root, so the finished folder lands with one rename, but outside it.
+std::string staging_for(const Places &places, const Game &game)
 {
     files::make_dirs(places.data_root);
-    if (files::same_volume(places.data_root, import_root))
+    if (files::same_volume(places.data_root, places.games_root))
         return files::join(places.data_root, "staging/" + game.id);
-    return files::join(files::parent(import_root), ".recomplauncher-staging/" + game.id);
+    return files::join(files::parent(places.games_root), ".recomplauncher-staging/" + game.id);
+}
+
+// Copies into the new install every file of the old one that the new release
+// doesn't have: what the recomp wrote beside itself (saves, settings) and
+// what the player added. A file the release ships is the release's.
+void keep_written_files(const std::string &old_folder, const std::string &new_folder)
+{
+    for (const std::string &relative : files::walk(old_folder))
+    {
+        if (relative == kMarker)
+            continue;
+        const std::string to = files::join(new_folder, relative);
+        if (files::exists(to))
+            continue;
+        std::string ignored;
+        files::make_dirs(files::parent(to));
+        files::copy_file(files::join(old_folder, relative), to, {}, &ignored);
+    }
 }
 
 bool same_file_name(const std::string &a, const std::string &b)
@@ -157,23 +135,6 @@ bool same_file_name(const std::string &a, const std::string &b)
 }
 
 } // namespace
-
-Places Places::console()
-{
-    Places places;
-    places.on_console = true;
-    places.import_roots.push_back("/data/playden-import");
-    // USB drives and the M.2 SSD (exFAT): playden/import at the drive's root.
-    for (const char *drive : {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/usb4",
-                              "/mnt/usb5", "/mnt/usb6", "/mnt/usb7", "/mnt/ext0", "/mnt/ext1"})
-    {
-        const std::string root = files::join(drive, "playden/import");
-        if (files::is_dir(root))
-            places.import_roots.push_back(root);
-    }
-    places.playden_game_roots.push_back("/data/playden-games");
-    return places;
-}
 
 std::string Places::catalog_url() const
 {
@@ -198,39 +159,25 @@ std::string Places::art_folder() const
 std::vector<Installed> scan(const Places &places)
 {
     std::vector<Installed> out;
-    const auto look = [&](const std::string &root, bool in_playden)
+    for (const files::Entry &entry : files::list(places.games_root))
     {
-        for (const files::Entry &entry : files::list(root))
-        {
-            if (!entry.dir || entry.name.empty() || entry.name[0] == '.')
-                continue;
-            Installed installed;
-            if (!read_marker(files::join(root, entry.name), &installed))
-                continue;
-            installed.in_playden = in_playden;
+        if (!entry.dir || entry.name.empty() || entry.name[0] == '.')
+            continue;
+        Installed installed;
+        if (read_marker(files::join(places.games_root, entry.name), &installed))
             out.push_back(installed);
-        }
-    };
-    for (const std::string &root : places.import_roots)
-        look(root, false);
-    for (const std::string &root : places.playden_game_roots)
-        look(root, true);
+    }
     return out;
 }
 
 const Installed *find_installed(const std::vector<Installed> &list, const std::string &id)
 {
-    // A copy Playden owns is the one the player plays: it wins over one still
-    // waiting in an import folder.
-    const Installed *found = nullptr;
     for (const Installed &installed : list)
     {
-        if (installed.id != id)
-            continue;
-        if (found == nullptr || (installed.in_playden && !found->in_playden))
-            found = &installed;
+        if (installed.id == id)
+            return &installed;
     }
-    return found;
+    return nullptr;
 }
 
 std::string folder_name(const Game &game)
@@ -304,9 +251,8 @@ std::string choose_program(const std::vector<std::string> &programs, const Game 
     return programs.empty() ? std::string() : programs.front();
 }
 
-bool install(const Game &game, const Places &places, const std::string &import_root,
-             const Report &report, const std::atomic<bool> &cancel, Installed *out,
-             std::string *error)
+bool install(const Game &game, const Places &places, const Report &report, const std::atomic<bool> &cancel,
+             Installed *out, std::string *error)
 {
     Progress progress;
     const auto step = [&](Progress::Stage stage, std::int64_t done, std::int64_t total)
@@ -331,8 +277,9 @@ bool install(const Game &game, const Places &places, const std::string &import_r
     if (cancelled(cancel, error))
         return false;
 
+    const std::string &import_root = places.games_root;
     files::make_dirs(import_root);
-    const std::string staging = staging_for(places, import_root, game);
+    const std::string staging = staging_for(places, game);
     files::remove_tree(staging);
     if (!files::make_dirs(staging))
     {
@@ -406,10 +353,6 @@ bool install(const Game &game, const Places &places, const std::string &import_r
         return false;
     }
 
-    step(Progress::Stage::art, 0, 0);
-    files::make_dirs(files::join(game_folder, "playden"));
-    write_title_art(game, places, game_folder);
-
     step(Progress::Stage::finish, 0, 0);
     const std::string target = files::join(import_root, folder_name(game));
     Installed installed;
@@ -419,18 +362,16 @@ bool install(const Game &game, const Places &places, const std::string &import_r
     installed.tag = file.tag;
     installed.file = file.name;
     installed.program = choose_program(programs, game);
-    // An update keeps what the player added with Easy Setup.
+    // An update keeps what the player set up, and what the recomp wrote
+    // beside itself that the release doesn't replace (its saves).
     Installed before;
-    if (read_marker(target, &before))
+    const bool updating = read_marker(target, &before);
+    if (updating)
     {
-        for (const std::string &kept : before.game_files)
-        {
-            std::string ignored;
-            const std::string to = files::join(game_folder, kept);
-            files::make_dirs(files::parent(to));
-            if (files::copy_file(files::join(target, kept), to, {}, &ignored))
-                installed.game_files.push_back(kept);
-        }
+        installed.game_path = before.game_path;
+        installed.launch_options = before.launch_options;
+        keep_written_files(target, game_folder);
+        installed.game_files = before.game_files;
     }
     if (!files::write_atomic(files::join(game_folder, kMarker), marker_json(installed)))
     {
@@ -464,9 +405,21 @@ bool install(const Game &game, const Places &places, const std::string &import_r
     return true;
 }
 
-bool add_game_file(const Installed &installed, const Game &game, const std::string &source,
-                   const Report &report, const std::atomic<bool> &cancel, std::string *error)
+bool set_game_file(const Installed &installed, const Game &game, const std::string &source, const Report &report,
+                   const std::atomic<bool> &cancel, std::string *error)
 {
+    Installed updated = installed;
+    if (game.files_how == "flag" || game.files_how == "env")
+    {
+        // The recomp reads the copy where it is: only its path is kept.
+        updated.game_path = source;
+        if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
+        {
+            *error = "The choice couldn't be saved.";
+            return false;
+        }
+        return true;
+    }
     const std::string folder_part = game.files_folder.empty() || game.files_folder == "." ? std::string() : game.files_folder;
     const std::string name = files::base_name(source);
     const std::string relative = folder_part.empty() ? name : folder_part + "/" + name;
@@ -487,9 +440,10 @@ bool add_game_file(const Installed &installed, const Game &game, const std::stri
             report({Progress::Stage::finish, done, total});
         return !cancel.load();
     };
-    if (!files::copy_file(source, destination, copying, error))
+    const bool copied = files::is_dir(source) ? files::copy_tree(source, destination, copying, error)
+                                             : files::copy_file(source, destination, copying, error);
+    if (!copied)
         return false;
-    Installed updated = installed;
     if (std::find(updated.game_files.begin(), updated.game_files.end(), relative) == updated.game_files.end())
         updated.game_files.push_back(relative);
     if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
@@ -500,13 +454,20 @@ bool add_game_file(const Installed &installed, const Game &game, const std::stri
     return true;
 }
 
-bool remove(const Installed &installed, std::string *error)
+bool set_launch_options(const Installed &installed, const std::string &text, std::string *error)
 {
-    if (installed.in_playden)
+    Installed updated = installed;
+    updated.launch_options = text;
+    if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
     {
-        *error = "Playden has this game now. Remove it in Playden.";
+        *error = "The launch options couldn't be saved.";
         return false;
     }
+    return true;
+}
+
+bool remove(const Installed &installed, std::string *error)
+{
     if (!files::remove_tree(installed.folder))
     {
         *error = "Some files in " + installed.folder + " couldn't be deleted.";
@@ -515,12 +476,13 @@ bool remove(const Installed &installed, std::string *error)
     return true;
 }
 
-std::string next_step_in_playden(const Installed &installed)
+bool needs_game_file(const Installed &installed, const Game &game)
 {
-    if (installed.in_playden)
-        return "In Playden. Play it from its tile on the PS5 Home screen.";
-    return "Ready for Playden. Open Playden, choose Import games, then Look for games and pick \"" +
-           files::base_name(installed.folder) + "\".";
+    if (game.files_how == "flag" || game.files_how == "env")
+        return installed.game_path.empty();
+    if (game.files_how == "folder")
+        return installed.game_files.empty();
+    return false;
 }
 
 } // namespace rl

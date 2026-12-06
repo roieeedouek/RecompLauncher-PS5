@@ -45,9 +45,10 @@ rl::Game named(const std::string &name)
 
 void write_marker(const std::string &folder, const std::string &id, const std::string &version)
 {
-    ASSERT_TRUE(rl::files::make_dirs(folder + "/playden"));
-    const std::string json = "{\"id\": \"" + id + "\", \"version\": \"" + version + "\", \"game_files\": [\"rom.z64\"]}";
-    ASSERT_TRUE(rl::files::write_atomic(folder + "/playden/recomplauncher.json", json));
+    ASSERT_TRUE(rl::files::make_dirs(folder));
+    const std::string json = "{\"id\": \"" + id + "\", \"version\": \"" + version +
+                             "\", \"game_files\": [\"rom.z64\"], \"launch_options\": \"--x\"}";
+    ASSERT_TRUE(rl::files::write_atomic(folder + "/.recomplauncher.json", json));
 }
 
 TEST(RlInstall, FolderNamesArePlainAscii)
@@ -79,38 +80,26 @@ TEST(RlInstall, LeavesToolsOutWhenGuessing)
     EXPECT_EQ(rl::choose_program({"setup.exe"}, game), "setup.exe");
 }
 
-TEST(RlInstall, ScanPrefersPlaydensCopy)
+TEST(RlInstall, ScanReadsWhatThePlayerSetUp)
 {
     TempDir dir;
     rl::Places places;
-    places.import_roots.push_back(dir.path() + "/import");
-    places.playden_game_roots.push_back(dir.path() + "/games");
-    write_marker(dir.path() + "/import/Zelda", "zelda64recomp", "1.2.1");
-    write_marker(dir.path() + "/games/local-abc", "zelda64recomp", "1.2.2");
-    ASSERT_TRUE(rl::files::make_dirs(dir.path() + "/import/Not ours"));
+    places.games_root = dir.path() + "/Games";
+    write_marker(dir.path() + "/Games/Zelda", "zelda64recomp", "1.2.2");
+    ASSERT_TRUE(rl::files::make_dirs(dir.path() + "/Games/Not ours"));
     const std::vector<rl::Installed> found = rl::scan(places);
-    ASSERT_EQ(found.size(), 2u);
+    ASSERT_EQ(found.size(), 1u);
     const rl::Installed *copy = rl::find_installed(found, "zelda64recomp");
     ASSERT_NE(copy, nullptr);
-    EXPECT_TRUE(copy->in_playden);
     EXPECT_EQ(copy->version, "1.2.2");
+    EXPECT_EQ(copy->launch_options, "--x");
     EXPECT_EQ(copy->game_files, std::vector<std::string>{"rom.z64"});
 }
 
-TEST(RlInstall, RemoveRefusesPlaydensCopy)
-{
-    rl::Installed copy;
-    copy.in_playden = true;
-    copy.folder = "/nonexistent";
-    std::string error;
-    EXPECT_FALSE(rl::remove(copy, &error));
-    EXPECT_NE(error.find("Playden"), std::string::npos);
-}
-
-TEST(RlInstall, AddsAGameFileIntoItsFolder)
+TEST(RlInstall, CopiesAGameFileIntoItsFolder)
 {
     TempDir dir;
-    const std::string folder = dir.path() + "/import/SoH";
+    const std::string folder = dir.path() + "/Games/SoH";
     write_marker(folder, "shipwright", "9");
     ASSERT_TRUE(rl::files::write_atomic(dir.path() + "/oot.z64", "rom"));
     rl::Installed copy;
@@ -121,13 +110,36 @@ TEST(RlInstall, AddsAGameFileIntoItsFolder)
     game.files_folder = ".";
     std::atomic<bool> cancel{false};
     std::string error;
-    ASSERT_TRUE(rl::add_game_file(copy, game, dir.path() + "/oot.z64", {}, cancel, &error)) << error;
+    ASSERT_TRUE(rl::set_game_file(copy, game, dir.path() + "/oot.z64", {}, cancel, &error)) << error;
     EXPECT_TRUE(rl::files::is_file(folder + "/oot.z64"));
     rl::Places places;
-    places.import_roots.push_back(dir.path() + "/import");
+    places.games_root = dir.path() + "/Games";
     const std::vector<rl::Installed> found = rl::scan(places);
     ASSERT_EQ(found.size(), 1u);
     EXPECT_EQ(found[0].game_files.back(), "oot.z64");
+    EXPECT_FALSE(rl::needs_game_file(found[0], game));
+}
+
+TEST(RlInstall, RecordsThePathOfACopyReadInPlace)
+{
+    TempDir dir;
+    const std::string folder = dir.path() + "/Games/PGR4";
+    write_marker(folder, "pgr4", "1");
+    rl::Installed copy;
+    copy.id = "pgr4";
+    copy.folder = folder;
+    rl::Game game;
+    game.files_how = "flag";
+    EXPECT_TRUE(rl::needs_game_file(copy, game));
+    std::atomic<bool> cancel{false};
+    std::string error;
+    ASSERT_TRUE(rl::set_game_file(copy, game, "/mnt/usb0/pgr4.iso", {}, cancel, &error)) << error;
+    rl::Places places;
+    places.games_root = dir.path() + "/Games";
+    const std::vector<rl::Installed> found = rl::scan(places);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].game_path, "/mnt/usb0/pgr4.iso");
+    EXPECT_FALSE(rl::needs_game_file(found[0], game));
 }
 
 TEST(RlArt, FillCropsToTheTargetShape)

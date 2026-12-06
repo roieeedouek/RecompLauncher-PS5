@@ -56,6 +56,10 @@ Game game_from(const json::Value &app)
     const json::Value &files = boot["files"];
     game.files_how = files["how"].str();
     game.files_folder = files["folder"].str();
+    game.files_flag = files["flag"].str();
+    game.files_env = files["env"].str();
+    game.boot_args = boot["args"].str();
+    game.boot_setup = boot["setup"].str();
     game.files_accepts = files["accepts"].str();
     game.files_what = files["what"].str();
     game.tags = strings(app["tags"]);

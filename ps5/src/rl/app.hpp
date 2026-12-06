@@ -72,6 +72,9 @@ class App
     // on it, as the player would. False when the id isn't in the list.
     bool open_by_id(const std::string &id);
     bool install_by_id(const std::string &id);
+    bool play_by_id(const std::string &id);
+    // A game ready in the runner: main restarts the title into it.
+    bool take_play_request(std::string *profile_id);
 
   private:
     enum class Tab : int
@@ -88,12 +91,15 @@ class App
         files,
         confirm_remove,
         menu,
+        options,
     };
     enum class GameAction : int
     {
+        play,
+        setup,
         install,
-        where,
         game_file,
+        options,
         remove,
         cancel,
     };
@@ -125,6 +131,8 @@ class App
     void update_files(const hui::InputFrame &input);
     void update_confirm(const hui::InputFrame &input);
     void update_menu(const hui::InputFrame &input);
+    void update_options(const hui::InputFrame &input);
+    void pick_game_file(const std::string &path);
     void open_game(const Game &game);
     void rebuild_actions();
     void run_action(GameAction action);
@@ -136,6 +144,7 @@ class App
     void draw_job(hui::ui::Canvas &canvas, const hui::gfx::Rect &area);
     void draw_files(hui::ui::Canvas &canvas);
     void draw_search(hui::ui::Canvas &canvas);
+    void draw_options(hui::ui::Canvas &canvas);
     void draw_hints(hui::gfx::DrawList &list, const hui::ui::Hint *hints, int count);
 
     const hui::ui::Fonts &fonts_;
@@ -155,11 +164,13 @@ class App
     std::uint64_t installed_revision_ = ~0ull;
     JobState job_;
     std::uint64_t job_serial_ = 0;
-    std::vector<std::string> roots_;
-    std::size_t root_choice_ = 0;
 
     Tab tab_ = Tab::all;
     std::string query_;
+    // What the on-screen keyboard types into: the search or the launch options.
+    std::string *typing_ = &query_;
+    std::string options_text_;
+    std::string play_profile_; // a profile the runner should start, for main
     std::vector<int> view_; // indices into catalog_->games
     Overlay overlay_ = Overlay::none;
     const Game *open_game_ = nullptr;

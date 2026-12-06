@@ -44,6 +44,10 @@ using Progress = std::function<bool(std::int64_t done, std::int64_t total)>;
 bool copy_file(const std::string &from, const std::string &to, const Progress &progress,
                std::string *error);
 
+// Copies a folder and everything in it. progress counts bytes over the whole
+// tree; returning false stops it.
+bool copy_tree(const std::string &from, const std::string &to, const Progress &progress, std::string *error);
+
 // Whether two existing paths are on the same drive (a rename between them works).
 bool same_volume(const std::string &a, const std::string &b);
 

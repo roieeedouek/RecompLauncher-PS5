@@ -6,13 +6,15 @@
 // PC before a console is involved:
 //
 //   rl_cli catalog <data root>                    reads the list, prints what the PS5 gets
-//   rl_cli install <id> <data root> <import root> installs one recomp as a Playden folder
-//   rl_cli scan <data root> <import root>         lists what is installed there
+//   rl_cli install <id> <data root> <games root>  installs one recomp, prints its runner profile
+//   rl_cli scan <data root> <games root>          lists what is installed there
 
 #include "rl/catalog.hpp"
 #include "rl/files.hpp"
 #include "rl/http.hpp"
 #include "rl/install.hpp"
+#include "rl/play.hpp"
+#include "rl/wine.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -58,8 +60,6 @@ const char *stage_name(rl::Progress::Stage stage)
         return "verify";
     case rl::Progress::Stage::unpack:
         return "unpack";
-    case rl::Progress::Stage::art:
-        return "art";
     case rl::Progress::Stage::finish:
         return "finish";
     }
@@ -96,7 +96,7 @@ int main(int argc, char **argv)
     }
     if (command == "install" && argc >= 5)
     {
-        places.import_roots.push_back(argv[4]);
+        places.games_root = argv[4];
         rl::Catalog catalog;
         if (!load_catalog(places, &catalog))
             return 1;
@@ -121,19 +121,25 @@ int main(int argc, char **argv)
         };
         rl::Installed installed;
         std::string error;
-        if (!rl::install(*game, places, argv[4], report, cancel, &installed, &error))
+        if (!rl::install(*game, places, report, cancel, &installed, &error))
         {
             std::printf("failed: %s\n", error.c_str());
             return 1;
         }
-        std::printf("installed %s %s (%s) into %s, program %s\n%s\n", installed.id.c_str(),
-                    installed.version.c_str(), installed.file.c_str(), installed.folder.c_str(),
-                    installed.program.c_str(), rl::next_step_in_playden(installed).c_str());
+        std::printf("installed %s %s (%s) into %s, program %s\n", installed.id.c_str(), installed.version.c_str(),
+                    installed.file.c_str(), installed.folder.c_str(), installed.program.c_str());
+        rl::wine::Profile profile;
+        if (!rl::make_profile(installed, *game, &profile, &error))
+        {
+            std::printf("profile: %s\n", error.c_str());
+            return 0;
+        }
+        std::fputs(rl::wine::profile_text(profile, &error).c_str(), stdout);
         return 0;
     }
     if (command == "scan" && argc >= 4)
     {
-        places.import_roots.push_back(argv[3]);
+        places.games_root = argv[3];
         for (const rl::Installed &installed : rl::scan(places))
             std::printf("%s %s %s program=%s\n", installed.id.c_str(), installed.version.c_str(),
                         installed.folder.c_str(), installed.program.c_str());

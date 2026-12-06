@@ -14,6 +14,7 @@
 #include "rl/app.hpp"
 #include "rl/files.hpp"
 #include "rl/http.hpp"
+#include "rl/wine.hpp"
 #include "ui/fonts.hpp"
 
 #include <EGL/egl.h>
@@ -127,8 +128,10 @@ int main(int argc, char **argv)
     rl::http::init();
     rl::Places places;
     places.data_root = argv[3];
-    places.import_roots.push_back(argv[4]);
-    rl::Service service(places);
+    places.games_root = argv[4];
+    rl::wine::Layout layout;
+    layout.root = std::string(argv[3]) + "/wine";
+    rl::Service service(places, layout, std::string(argv[3]) + "/wine-template");
     service.start();
     rl::Textures textures;
     textures.create = [&](int w, int h, const std::uint8_t *rgba) { return renderer.batch().create_texture(w, h, rgba); };
