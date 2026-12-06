@@ -107,12 +107,31 @@ bool remove_tree(const std::string &path)
 
 std::vector<Entry> list(const std::string &path)
 {
+    int error = 0;
+    return list(path, &error);
+}
+
+std::vector<Entry> list(const std::string &path, int *error)
+{
     std::vector<Entry> out;
+    *error = 0;
     DIR *dir = ::opendir(path.c_str());
     if (dir == nullptr)
-        return out;
-    while (const dirent *item = ::readdir(dir))
     {
+        *error = errno != 0 ? errno : EIO;
+        return out;
+    }
+    // readdir ends the list and reports a failure both with nullptr: only
+    // errno tells them apart.
+    for (;;)
+    {
+        errno = 0;
+        const dirent *item = ::readdir(dir);
+        if (item == nullptr)
+        {
+            *error = errno;
+            break;
+        }
         const std::string name = item->d_name;
         if (name == "." || name == "..")
             continue;

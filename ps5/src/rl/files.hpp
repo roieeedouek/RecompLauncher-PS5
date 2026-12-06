@@ -34,6 +34,8 @@ struct Entry
 };
 // The names in a folder, without . and ..; empty when it can't be read.
 std::vector<Entry> list(const std::string &path);
+// The same, and why the folder couldn't be read (an errno), or 0 when it was.
+std::vector<Entry> list(const std::string &path, int *error);
 
 bool read_file(const std::string &path, std::string *out, std::int64_t limit = 64 << 20);
 // Writes beside the target and renames over it, so a reader never sees half a file.

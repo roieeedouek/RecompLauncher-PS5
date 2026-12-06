@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace rl
 {
@@ -790,7 +791,10 @@ void App::open_files(const std::string &folder)
     }
     else
     {
-        std::vector<files::Entry> entries = files::list(folder);
+        int error = 0;
+        std::vector<files::Entry> entries = files::list(folder, &error);
+        // In the log too, for a folder the console shows but the app can't read.
+        std::printf("[RL] files folder=%s entries=%zu error=%d\n", folder.c_str(), entries.size(), error);
         std::sort(entries.begin(), entries.end(), [](const files::Entry &a, const files::Entry &b)
                   { return a.dir != b.dir ? a.dir : lower(a.name) < lower(b.name); });
         for (const files::Entry &entry : entries)
@@ -808,7 +812,8 @@ void App::open_files(const std::string &folder)
         }
         if (items.empty())
         {
-            ui::ListItem none = row("Nothing here");
+            const std::string why = "Can't read this folder: " + std::string(std::strerror(error));
+            ui::ListItem none = row(error != 0 ? why : std::string("Nothing here"));
             none.disabled = true;
             items.push_back(none);
             files_paths_.emplace_back();
