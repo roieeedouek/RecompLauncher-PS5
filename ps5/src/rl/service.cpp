@@ -335,6 +335,18 @@ bool Service::set_program_choice(const Installed &installed, const std::string &
                      });
 }
 
+bool Service::set_share_cpu(const Installed &installed, bool on)
+{
+    return start_job(JobState::Kind::options, installed.id,
+                     [installed, on](std::string *error)
+                     {
+                         if (!rl::set_share_cpu(installed, on, error))
+                             return false;
+                         *error = on ? "Its threads take turns on the CPUs." : "Its threads run as they ask.";
+                         return true;
+                     });
+}
+
 bool Service::play(const Installed &installed, const Game &game, bool setup)
 {
     return start_job(JobState::Kind::play, installed.id,

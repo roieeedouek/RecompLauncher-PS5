@@ -320,6 +320,8 @@ std::string profile_text(const Profile &profile, std::string *error)
     out += "desktop = 1920x1080\n";
     out += "scaling = fit\n";
     out += profile.show_fps ? "show_fps = true\n" : "show_fps = false\n";
+    if (profile.thread_scheduling)
+        out += "\n[runtime]\nthread_scheduling = true\n";
     out += "\n[input]\n";
     // The DualSense is the game's XInput controller 0, the way recomps read it.
     out += "mode = xinput\n";

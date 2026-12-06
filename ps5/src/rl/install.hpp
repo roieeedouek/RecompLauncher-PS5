@@ -63,6 +63,8 @@ struct Installed
     // The program the player picked for Play (Game Executable on the
     // desktop), relative to the folder; empty plays the way the release says.
     std::string program_choice;
+    // The runner's thread scheduling for this game (Share the CPU).
+    bool share_cpu = false;
 };
 
 // Every game folder with our marker in the games root.
@@ -110,6 +112,9 @@ bool set_game_file(const Installed &installed, const Game &game, const std::stri
 // Saves the program the player picked for Play; empty goes back to the
 // release's own way.
 bool set_program_choice(const Installed &installed, const std::string &program, std::string *error);
+
+// Saves the game's Share the CPU choice.
+bool set_share_cpu(const Installed &installed, bool on, std::string *error);
 
 // Records that the release's prepare step ran.
 bool mark_prepared(const Installed &installed, std::string *error);

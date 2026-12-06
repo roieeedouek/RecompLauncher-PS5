@@ -247,6 +247,12 @@ bool App::options_by_id(const std::string &id, const std::string &text)
     return copy != nullptr && service_.set_launch_options(*copy, text);
 }
 
+bool App::share_cpu_by_id(const std::string &id, bool on)
+{
+    const Installed *copy = installed_copy(id);
+    return copy != nullptr && service_.set_share_cpu(*copy, on);
+}
+
 bool App::take_play_request(std::string *profile_id)
 {
     if (play_profile_.empty())
@@ -582,6 +588,11 @@ void App::rebuild_actions()
     program.chevron = true;
     program.disabled = busy;
     add(GameAction::program, program);
+    ui::ListItem share = row("Share the CPU");
+    share.subtitle = "For a game that freezes the console: its threads take turns";
+    share.value = copy->share_cpu ? "On" : "Off";
+    share.disabled = busy;
+    add(GameAction::share_cpu, share);
     ui::ListItem options = row("Launch options");
     options.value = copy->launch_options.empty() ? "None" : copy->launch_options;
     options.chevron = true;
@@ -638,6 +649,10 @@ void App::run_action(GameAction action)
         feedback_.play(hui::audio::Cue::modal_open);
         return;
     }
+    case GameAction::share_cpu:
+        if (copy != nullptr && !service_.set_share_cpu(*copy, !copy->share_cpu))
+            toasts_.push(ui::StatusKind::warning, "Busy", "Wait for the job that is running.");
+        break;
     case GameAction::options:
         overlay_ = Overlay::options;
         options_text_ = copy != nullptr ? copy->launch_options : std::string();

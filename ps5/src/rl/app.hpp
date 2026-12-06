@@ -76,6 +76,7 @@ class App
     bool game_file_by_id(const std::string &id, const std::string &path);
     bool program_by_id(const std::string &id, const std::string &program);
     bool options_by_id(const std::string &id, const std::string &text);
+    bool share_cpu_by_id(const std::string &id, bool on);
     // A game ready in the runner: main restarts the title into it.
     bool take_play_request(std::string *profile_id);
 
@@ -105,6 +106,7 @@ class App
         game_file,
         options,
         program,
+        share_cpu,
         remove,
         cancel,
     };

@@ -295,6 +295,7 @@ bool make_plan(const Installed &installed, const Game &game, PlayStep step, Play
     const std::string program_folder = files::parent(program);
     profile.working_directory =
         wine::windows_path(files::base_name(installed.folder), program_folder == "/" ? std::string() : program_folder);
+    profile.thread_scheduling = installed.share_cpu;
     profile.architecture = wine::architecture_of(files::join(installed.folder, program));
     if (profile.architecture == wine::Architecture::unknown)
     {

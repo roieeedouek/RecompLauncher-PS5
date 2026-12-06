@@ -76,6 +76,7 @@ std::string marker_json(const Installed &installed)
     out += "  \"launch_options\": " + json::quote(installed.launch_options) + ",\n";
     out += std::string("  \"prepared\": ") + (installed.prepared ? "true" : "false") + ",\n";
     out += "  \"program_choice\": " + json::quote(installed.program_choice) + ",\n";
+    out += std::string("  \"share_cpu\": ") + (installed.share_cpu ? "true" : "false") + ",\n";
     out += "  \"installed\": " + installed_at + "\n}\n";
     return out;
 }
@@ -102,6 +103,7 @@ bool read_marker(const std::string &folder, Installed *out)
     out->launch_options = value["launch_options"].str();
     out->prepared = value["prepared"].boolean();
     out->program_choice = value["program_choice"].str();
+    out->share_cpu = value["share_cpu"].boolean();
     out->folder = folder;
     return true;
 }
@@ -377,6 +379,7 @@ bool install(const Game &game, const Places &places, const Report &report, const
         installed.launch_options = before.launch_options;
         installed.prepared = before.prepared;
         installed.program_choice = before.program_choice;
+        installed.share_cpu = before.share_cpu;
         keep_written_files(target, game_folder);
         installed.game_files = before.game_files;
     }
@@ -472,6 +475,18 @@ bool set_program_choice(const Installed &installed, const std::string &program, 
     }
     Installed updated = installed;
     updated.program_choice = program;
+    if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
+    {
+        *error = "The choice couldn't be saved.";
+        return false;
+    }
+    return true;
+}
+
+bool set_share_cpu(const Installed &installed, bool on, std::string *error)
+{
+    Installed updated = installed;
+    updated.share_cpu = on;
     if (!files::write_atomic(files::join(installed.folder, kMarker), marker_json(updated)))
     {
         *error = "The choice couldn't be saved.";

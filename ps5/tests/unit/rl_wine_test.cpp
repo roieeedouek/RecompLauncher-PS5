@@ -89,6 +89,15 @@ TEST(RlWine, ProfileHasTheApplicationTheRunnerNeeds)
     EXPECT_EQ(text.find("[debug]"), std::string::npos);
 }
 
+TEST(RlWine, ThreadSchedulingIsARuntimeRow)
+{
+    rl::wine::Profile profile = zelda();
+    profile.thread_scheduling = true;
+    std::string error;
+    const std::string text = rl::wine::profile_text(profile, &error);
+    EXPECT_NE(text.find("\n[runtime]\nthread_scheduling = true\n"), std::string::npos);
+}
+
 TEST(RlWine, ProfileRefusesALineBreak)
 {
     rl::wine::Profile profile = zelda();

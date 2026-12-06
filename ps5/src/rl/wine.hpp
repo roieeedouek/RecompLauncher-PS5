@@ -62,6 +62,10 @@ struct Profile
     std::string arguments;         // one line
     Architecture architecture = Architecture::pe64;
     bool show_fps = false;
+    // [runtime] thread_scheduling: the game's threads take turns on the CPUs.
+    // Without it a thread that spins while it waits can keep a core to itself
+    // and starve the console's own programs (Earthworm Jim HD froze the PS5).
+    bool thread_scheduling = false;
     // Launch options' variables the runner passes on (only the names it
     // allows, see allowed_env_name); at most five.
     std::vector<std::pair<std::string, std::string>> env;
