@@ -62,6 +62,30 @@ if text.count(fetch) != 1:
 open(sys.argv[2], "w").write(text.replace(fetch, local))
 PY
 chmod +x "$script"
+# The runner finds its runtime, and RecompLauncher to go back to, under /app0
+# or the sandbox's view of it at /mnt/sandbox/<title>_000/app0. Elevated it
+# can't see /app0, and the console numbers the sandbox per launch (_002,
+# _004 seen on 13.60), so the app's real folder under /data/homebrew is added
+# to both lists. Patched for the build only; the checkout is put back after.
+main_c="$source/native/wine64_main.c"
+python3 - "$main_c" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+pairs = [
+    ('static const char *const runtime_roots[] = { "/app0", PW_SANDBOX_APP0 };',
+     'static const char *const runtime_roots[] = { "/app0", PW_SANDBOX_APP0, ("/data/homebrew/" PW_TITLE_ID) };'),
+    ('static const char *const eboots[] = { "/app0/eboot.bin", PW_SANDBOX_APP0 "/eboot.bin" };',
+     'static const char *const eboots[] = { "/app0/eboot.bin", PW_SANDBOX_APP0 "/eboot.bin",\n'
+     '                                          ("/data/homebrew/" PW_TITLE_ID "/eboot.bin") };'),
+]
+for old, new in pairs:
+    if text.count(old) != 1:
+        raise SystemExit("prospero-win's wine64_main.c changed: a path list was not found once")
+    text = text.replace(old, new)
+open(path, "w").write(text)
+PY
+trap 'git -C "$source" checkout -q -- native/wine64_main.c' EXIT
 RL_LAPY_DIR="$helper" PW_TITLE_ID="$title_id" PW_LAPY_RELEASE=recomplauncher-local \
     PW_DATA_ROOT="$data_root" bash "$script"
 cp "$source/dist/$title_id/eboot.bin" "$out/wine-runner.bin"

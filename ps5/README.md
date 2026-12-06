@@ -1,25 +1,21 @@
 # RecompLauncher for PS5
 
 RecompLauncher's catalog on a jailbroken PS5: browse the recomps on recomplauncher.com with a
-controller, install one, and play it from its own tile on the PS5 Home screen.
+controller, install one, set it up with your own copy, and play it, all in one app.
 
-The PS5 can't run a recomp's Windows build by itself. [Playden](https://github.com/leolobato/playden-ps5)
-can: it runs Windows programs through prospero-win (Wine for PS5) and gives each game its own PS5
-title. So RecompLauncher for PS5 does what the desktop launcher does up to the point of playing
-(find the release, download it, check it, unpack it, set it up) and hands the finished game folder
-to Playden through Playden's documented import folder.
+The PS5 can't run a recomp's Windows build by itself, so the app carries a Windows runner:
+[prospero-win](https://github.com/mpereiraesaa/prospero-win) (Wine for PS5), built for this app's
+title. Play writes the game's profile and restarts the app into the runner; when the game ends, the
+runner starts RecompLauncher again.
 
 ```
 recomplauncher.com ──catalog──▶ RecompLauncher (PPSA97700) ──release .zip──▶ GitHub
-                                      │
+                                      │ install, your game file, launch options
                                       ▼
-            /data/playden-import/<Game>/          (or playden/import/ on an exFAT drive)
-            ├── the recomp's Windows build
-            └── playden/icon.png, background.png, recomplauncher.json
-                                      │
-                Playden › Import games › Look for games
+   /data/recomplauncher/wine/prefixes/recomps/drive_c/Games/<Game>/   (C:\Games\<Game> in Windows)
+                                      │ Play: profiles/<id>.profile, then the title restarts
                                       ▼
-                  the game's own tile on PS5 Home (prospero-win)
+                     wine-runner.bin (prospero-win) runs the game ──▶ back to RecompLauncher
 ```
 
 Recomps that are ported to run natively on PS5 are in [RecompStore](https://github.com/elripalda/RecompStore);
@@ -32,22 +28,23 @@ this app is for the PC recomps.
   All recomps, Installed and Search; Triangle searches by name, game or console.
 - **Install, update, reinstall, remove,** from the release the catalog names on GitHub
   (through recomplauncher.com/api/gh.php). Every download is checked against GitHub's SHA-256.
-  Updates keep the game files you added.
-- **Where:** console storage (`/data/playden-import`) or any exFAT USB drive or M.2 SSD with a
-  `playden/import` folder.
-- **Title art:** the catalog's icon and hero become Playden's `icon.png` (512x512) and
-  `background.png`, so the game's PS5 tile has its own art.
-- **Easy Setup (files in a folder):** for a recomp that reads your game from a folder of its
-  install (`boot.files.how = "folder"`, Ship of Harkinian for example), *Add your game file* copies
-  a file you pick from a USB drive or `/data` into place.
-- **Follows Playden:** a game Playden moved into its storage (`/data/playden-games/local-*`) shows
-  as *In Playden*; Playden owns it from then on.
+  An update keeps what the game wrote beside itself (saves, settings) and what you added.
+- **Your game file,** the way the catalog's `boot.files` says the recomp reads it: copied into a
+  folder of the install (`folder`), or its path passed as an argument (`flag`). Pick a file, or
+  press Square to use a whole folder (an extracted disc). From a USB drive or `/data`.
+- **Launch options,** typed on the on-screen keyboard, read the way Steam reads them:
+  `--fullscreen`, or `DXVK_HUD=fps %command% --fullscreen`.
+- **Run its setup:** a recomp whose release has its own setup program (`boot.setup`, an `.exe`
+  that builds the game from your copy or compiles its shaders) runs it in the runner first.
+- **Play:** the first time, the app copies its Windows (a template prefix) into place; then each
+  game runs in it with the DualSense as its XInput controller. Hold Options and Create for 3 s to
+  close a game.
 
 ## What you need on the console
 
-The same payloads Playden needs (see its README): kstuff, ShadowMountPlus (puts the tile on Home),
-elfldr on port 9021 (runs the helper that gives the app `/data` access), and Playden itself with
-its runtime kit. An FTP server such as zftpd to install the app. Tested on firmware 13.60.
+kstuff, ShadowMountPlus (puts the app on Home), elfldr on port 9021 (runs the helper that gives the
+app `/data` access) and an FTP server such as zftpd to install the app. Tested on firmware 13.60.
+Nothing else: no Playden and no separate prospero-win.
 
 ## Build
 
@@ -56,6 +53,10 @@ needs Mesa's EGL and libcurl's development files).
 
 ```sh
 cd ps5
+tools/build-wine-runner.sh build/wine-runner      # prospero-win's runner for PPSA97700, and its runtime
+# the PC's Wine of the same revision (prospero-win's tools/build_host_wine.sh), then:
+tools/make-wine-template.py --wine <host wine> --runtime build/wine-runner/win \
+    --prospero .deps/prospero-win/source-v0.3.0 --out build/wine-runner/wine-template
 USE_CCACHE=0 make app          # dist/PPSA97700: fetches the pinned SDKs on first run
 USE_CCACHE=0 make test-unit    # unit tests for the core (sanitizers on)
 tools/host-snapshots.sh        # the real app on the PC, scripted buttons, PNGs in build/snapshots
@@ -82,7 +83,8 @@ ps5-opengl), vendored here at `635d165` without its demo designs, on the
 | File | What it does |
 | --- | --- |
 | `catalog.*` | Reads pc-catalog.json in place, one app at a time (the app has a 128 MiB heap); picks a release's Windows file with the desktop's wildcard rule |
-| `install.*` | The handoff to Playden: staging on the same drive, unpacking, program choice, title art, marker file, one rename into the import folder |
+| `install.*` | Staging on the same drive, unpacking, program choice, the marker file, one rename into C:\\Games; your game file and launch options |
+| `play.*`, `wine.*` | Launch options, the runner's profile (checked against prospero-win's parser), the template prefix's first copy |
 | `zip.*`, `sha256.*` | Unpacking (stored, deflate, Zip64, CRC-checked, no paths outside the target) and checking downloads |
 | `http.*` | libcurl with OpenSSL from PacBrew: the console's own HTTPS stops working once the app has `/data` |
 | `service.*` | Worker threads with 1 MiB stacks for the network and the disk; the frame never waits |
@@ -98,19 +100,21 @@ Things learnt on the console (firmware 13.60):
 - The app's programs need the execute bit, or the console refuses the title (`0x80aa001a`,
   errno 13). `tools/deploy-curl.sh` sets it.
 - zftpd answers 550 when asked to delete a file that isn't there, which stops `tools/deploy.sh`.
+- The runner looks for its runtime under `/app0` and `/mnt/sandbox/<title>_000/app0`. Elevated it
+  can't see `/app0`, and the console numbers the sandbox per launch, so `tools/build-wine-runner.sh`
+  adds the app's real folder, `/data/homebrew/<title>`, to that list and to the way back.
 
 ## Not done yet
 
 - Recomps whose Windows build is an installer, `.7z` or `.rar` (about 270), are left out of the list.
-- Easy Setup covers only "a file into a folder of the install". Disc images that need converting,
-  keys and the other inputs `recomplauncher.json` can ask for are not read: the PS5 app uses the
-  catalog's `boot.files` and never reads the release's own `recomplauncher.json` yet.
-- No Playden recipe is written. Playden starts the folder's only program on its own and asks when
-  there are several; the game page names the right one.
-- Whether each recomp runs under prospero-win is up to Playden's runtime kit. Tested so far:
-  Zelda 64: Recompiled v1.2.2, installed by this app and added with Playden › Import games ›
-  Play from the drop folder, starts and shows its menu on firmware 13.60 (2026-12-06, before a ROM
-  was picked). PGR2 Recomp is on Playden's compatibility list; others are untested.
+- Setup reads the catalog's `boot.files`: `folder` and `flag` work; `env` works only for variables
+  the runner passes (`PW_`, `DXVK_`, `VKD3D_`, `MESA_`, `GALLIUM_`, `ZINK_`, `RADV_`, `VK_`);
+  `extract` (unpacking a disc image first) and the release's own `recomplauncher.json` (inputs,
+  `prepare`, `start.args`) aren't read yet.
+- A setup step that is a `.bat` or `.cmd` can't run: the console's Wine doesn't start other programs.
+- Whether a recomp runs is up to prospero-win (v0.3.0). Tested on firmware 13.60 (2026-12-06):
+  Zelda 64: Recompiled v1.2.2, installed and started by this app, runs in the runner (a Vulkan
+  swapchain on screen, audio, minutes without a fault) before a ROM is picked. Others are untested.
 - English only; saves, cloud saves, player reports and Big Picture extras are not ported.
 - The catalog parser, asset picking and program choice are written again in C++ here; they follow
   the Rust core (`src-tauri/src/catalog.rs`, `assets.rs`, `install.rs`) but are not shared with it.
